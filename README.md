@@ -254,6 +254,12 @@ Failed restores are logged and remain in the recovery journal for the next
 start or rescan. With `restore_on_exit=false`, healthy outputs keep their last
 command until the next recovery.
 
+The optional native fan watchdog uses the kernel driver to restore supported
+outputs if healthy control stops. It defaults to off. See the architecture
+notes for the supported interface, configuration and fault recovery.
+
+[Watchdog architecture](docs/ARCHITECTURE.md#optional-kernel-watchdog)
+
 ## Importing from FanControl on Windows
 
 ```bash

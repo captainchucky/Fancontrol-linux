@@ -2,6 +2,8 @@
 
 ## Unreleased (1.2.0)
 
+* Add opt-in device-level kernel watchdog protection for supported hwmon
+  drivers, with health-gated renewal and explicit fault recovery.
 * Suppress duplicate hwmon PWM writes while checking ownership and watching
   for persistent readback mismatch. Safety entry submits immediately, and
   sustained safety commands use a shorter mismatch retry interval.

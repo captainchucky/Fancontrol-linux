@@ -25,6 +25,7 @@ from ..hw.registry import HardwareRegistry
 from ..importer.fancontrol_json import FanControlImporter
 from ..importer.mapping import HardwareMapper
 from . import state
+from .watchdog import PREFIX, Watchdogs
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ class FanControlService:
         #: Outputs recorded as held, so the file is only rewritten on a change.
         self._held: dict[str, Any] = {}
         self._recovery_errors: dict[str, str] = {}
+        self._watchdogs = Watchdogs(lambda: self._held, self._save_held)
         self._state_path = state.state_path(
             self.config_path.with_name(f"{self.config_path.name}.acquired.json")
             if session or os.geteuid() != 0 else state.DEFAULT_PATH
@@ -122,9 +124,14 @@ class FanControlService:
 
     def _recover_outputs(self) -> None:
         """Restore journaled outputs against the current inventory."""
+        self._watchdogs.bind(self.registry.controls.values())
         for output in self.registry.controls.values():
             output.track_ownership(self._record_acquisition, self._record_restoration)
         for output_id, saved in list(self._held.items()):
+            if (output_id.startswith(PREFIX) or self._watchdogs.blocked_output(output_id)
+                    or isinstance(saved, dict) and isinstance(saved.get("watchdog"), str)
+                    and saved["watchdog"] in self._held):
+                continue
             output = self.registry.controls.get(output_id)
             try:
                 if output is None:
@@ -144,12 +151,21 @@ class FanControlService:
                 log.warning("%s was still held by a previous run; restored its saved settings",
                             output_id)
 
+    def _save_held(self, held: dict) -> None:
+        state.save(held, self._state_path)
+        self._held = held
+
     def _record_acquisition(self, output: PwmOutput) -> None:
         if self._read_only:
             raise OSError("dry run: hardware writes are disabled")
-        if output.id in self._held:
+        if output.id in self._held or self._watchdogs.blocked_output(output.id):
             raise OSError(f"{output.id} has an unresolved recovery record")
+        self._watchdogs.acquire(output, self.config.settings.watchdog_seconds,
+                                self.config.settings.update_interval)
         record = {**output.saved_state(), "boot_id": self._boot_id}
+        watchdog_key = self._watchdogs.key(output)
+        if watchdog_key in self._held:
+            record["watchdog"] = watchdog_key
         held = {**self._held, output.id: record}
         try:
             state.save(held, self._state_path)
@@ -171,6 +187,7 @@ class FanControlService:
     def _status_details(self, status: dict[str, Any]) -> dict[str, Any]:
         status["calibration"] = {k: dict(v) for k, v in self.calibration.items()}
         status["ownership_errors"] = dict(self._recovery_errors)
+        status["watchdogs"] = self._watchdogs.status()
         for output in self.registry.controls.values():
             if output.restore_pending:
                 status["ownership_errors"].setdefault(output.id, "restoration is incomplete")
@@ -222,9 +239,12 @@ class FanControlService:
                 retained = sorted(
                     output.id for output in self.registry.controls.values()
                     if output.acquired and not output.restore_pending
+                    and not self._watchdogs.protected(output)
                 )
                 output_ids = output_ids - set(retained)
+            self._watchdogs.preflight()
             errors = self.registry.release_all(output_ids, deadline=time.monotonic() + 6)
+            errors.update(self._watchdogs.idle())
             result = self._restoration_result(errors, retained=retained)
             if result["ok"]:
                 self.registry.close()
@@ -260,7 +280,20 @@ class FanControlService:
             if self.engine is None:
                 self.start()
             assert self.engine is not None
-            return self._status_details(self.engine.tick().to_dict())
+            started = self._watchdogs.clock()
+            self._watchdogs.preflight()
+            try:
+                status = self.engine.tick().to_dict()
+            except Exception:
+                self._watchdogs.failed_tick()
+                raise
+            required_tachs = {control.id for control in self.config.controls if control.fan_sensor_id}
+            self._watchdogs.finish_tick(
+                status["controls"], started, self.config.settings.update_interval, required_tachs,
+                critical=status["critical"],
+            )
+            self._watchdogs.idle()
+            return self._status_details(status)
 
     # ------------------------------------------------------------------
     # notifications
@@ -281,6 +314,7 @@ class FanControlService:
     def get_inventory(self) -> dict[str, Any]:
         with self._lock:
             inventory = self.registry.inventory()
+            inventory["watchdogs"] = self._watchdogs.status()
         inventory["config_path"] = str(self.config_path)
         return inventory
 
@@ -316,8 +350,13 @@ class FanControlService:
         with self._lock:
             if self._calibrating():
                 return fail("a calibration is running")
+            if (self._watchdogs.has_open_session()
+                    and new_config.settings.watchdog_seconds != self.config.settings.watchdog_seconds):
+                return fail("pause protected outputs before changing watchdog duration")
+            self._watchdogs.preflight()
             self.config = new_config
             errors = self.engine.set_config(new_config) if self.engine is not None else {}
+            errors.update(self._watchdogs.idle())
             if save:
                 try:
                     config_module.save(new_config, self.config_path)
@@ -346,8 +385,13 @@ class FanControlService:
             problems = validate(new_config)
             if problems:
                 return fail("configuration on disk is not valid", problems=problems)
+            if (self._watchdogs.has_open_session()
+                    and new_config.settings.watchdog_seconds != self.config.settings.watchdog_seconds):
+                return fail("pause protected outputs before changing watchdog duration")
+            self._watchdogs.preflight()
             self.config = new_config
             errors = self.engine.set_config(new_config) if self.engine is not None else {}
+            errors.update(self._watchdogs.idle())
         if errors:
             return fail("configuration reloaded with incomplete output restoration", outputs=errors)
         return ok()
@@ -363,7 +407,11 @@ class FanControlService:
             if self.engine is None:
                 self.start()
             else:
+                self._watchdogs.preflight()
                 errors = self.registry.release_all()
+                errors.update(self._watchdogs.idle())
+                if self._watchdogs.has_active_lease():
+                    return self._restoration_result(errors)
                 # Repository backends journal every acquired output. Preserve
                 # any third-party output whose owner cannot be reconstructed.
                 if errors.keys() - self._held.keys():
@@ -373,6 +421,38 @@ class FanControlService:
             if self._held or errors:
                 return self._restoration_result(errors | self._recovery_errors)
             return ok(**self.get_inventory())
+
+    def acknowledge_watchdog_offline(self, key: str) -> dict[str, Any]:
+        """Inspect and update the selected journal record without startup or shutdown recovery."""
+        if self.engine is not None or self._read_only:
+            return fail("watchdog acknowledgement requires an offline, non-dry-run invocation",
+                        remaining_records=[])
+        try:
+            with state.lock(self._state_path):
+                self._boot_id = state.boot_id()
+                self._held = state.load(self._state_path)
+                self.config = config_module.load(self.config_path)
+                self.registry.discover()
+                self._watchdogs.bind(self.registry.controls.values())
+                result = self.acknowledge_watchdog(key)
+                remaining = self._held.keys() - self._watchdogs.record_ids(key)
+                return {**result, "remaining_records": sorted(remaining)}
+        except (OSError, ValueError) as exc:
+            remaining = self._held.keys() - self._watchdogs.record_ids(key)
+            return fail(str(exc), remaining_records=sorted(remaining))
+        finally:
+            self.registry.close()
+
+    def acknowledge_watchdog(self, key: str) -> dict[str, Any]:
+        """Clear a fault after an operator confirms exclusive access and handback."""
+        with self._lock:
+            if self.config.settings.control_enabled or self._calibrating() or self._read_only:
+                return fail("disable control and finish calibration before acknowledging a watchdog fault")
+            try:
+                self._watchdogs.acknowledge(key, self._boot_id)
+            except OSError as exc:
+                return fail(str(exc))
+        return ok()
 
     def set_override(self, control_id: str, percent: float | None) -> dict[str, Any]:
         """Drive a control by hand, or pass ``None`` to give it back to its curve."""
@@ -399,7 +479,9 @@ class FanControlService:
                 calibrating = {
                     control.output_id for control in self.config.controls if control.id in paused
                 }
+                self._watchdogs.preflight()
                 errors = self.registry.release_all(self.registry.controls.keys() - calibrating)
+                errors.update(self._watchdogs.idle())
             try:
                 config_module.save(self.config, self.config_path)
             except OSError as exc:
@@ -602,6 +684,11 @@ class FanControlService:
             )
         if control.output_id not in self.registry.controls:
             return "the hardware for this control is not available"
+        output = self.registry.controls[control.output_id]
+        if self._watchdogs.key(output) is not None and (
+            self.config.settings.watchdog_seconds or self._watchdogs.protected(output)
+        ):
+            return "calibration is unavailable for watchdog-protected outputs"
         if control.fan_sensor_id not in self.registry.fans:
             return "the tachometer for this control is not available"
         return ""

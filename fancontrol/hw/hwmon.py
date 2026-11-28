@@ -21,6 +21,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from .base import DeviceInfo, FanSensor, PwmOutput, TempSensor, sanitize
 
@@ -128,10 +129,41 @@ class HwmonFanSensor(FanSensor):
         return float(raw)
 
 
+def _attribute_identity(path: Path) -> list:
+    resolved = path.resolve(strict=True)
+    info = resolved.stat()
+    return [str(resolved), info.st_dev, info.st_ino]
+
+
+@dataclass
+class HwmonWatchdog:
+    """The timeout attribute exposed by the verified out-of-tree nct6687 driver."""
+
+    path: Path
+    identity: list
+
+    def read(self) -> int:
+        if _attribute_identity(self.path) != self.identity:
+            raise OSError("watchdog device identity changed")
+        seconds = _read_int(self.path)
+        if seconds is None or not 0 <= seconds <= 300:
+            raise OSError("invalid watchdog timeout readback")
+        return seconds
+
+    def write(self, seconds: int, *, expected: int) -> None:
+        if self.read() != expected:
+            raise OSError("watchdog timeout changed before write")
+        if not _write_int(self.path, seconds):
+            raise OSError(f"cannot write watchdog timeout to {self.path}")
+
+
 @dataclass
 class HwmonPwmOutput(PwmOutput):
     path: Path = field(default_factory=Path)
     enable_path: Path | None = None
+    watchdog: HwmonWatchdog | None = None
+    watchdog_check: Callable[[], None] | None = field(default=None, init=False, repr=False)
+    watchdog_fault: Callable[[str], None] | None = field(default=None, init=False, repr=False)
     #: ``pwmN_enable`` value the firmware had before we took over.
     _saved_enable: int | None = None
     _saved_value: int | None = None
@@ -164,9 +196,7 @@ class HwmonPwmOutput(PwmOutput):
         identity = []
         paths = (self.path,) if self.enable_path is None else (self.path, self.enable_path)
         for attribute in paths:
-            path = attribute.resolve(strict=True)
-            info = path.stat()
-            identity.extend((str(path), info.st_dev, info.st_ino))
+            identity.extend(_attribute_identity(attribute))
         return identity
 
     def saved_state(self) -> dict:
@@ -214,9 +244,13 @@ class HwmonPwmOutput(PwmOutput):
                 raise OSError(f"cannot read original mode from {self.enable_path}")
         if self._saved_enable in (None, ENABLE_MANUAL) and self._saved_value is None:
             raise OSError(f"cannot read original duty from {self.path}")
+        if self.watchdog is not None and self.watchdog_check is None:
+            raise OSError("watchdog-capable output requires daemon ownership management")
         self._before_acquire()
         # Even a failed write may have changed hardware.
         self._acquired = self._restore_pending = True
+        if self.watchdog_check is not None:
+            self.watchdog_check()
         self._check_identity()
         if self.enable_path is not None and self._saved_enable != ENABLE_MANUAL:
             if (not _write_int(self.enable_path, ENABLE_MANUAL)
@@ -233,6 +267,18 @@ class HwmonPwmOutput(PwmOutput):
         if not self._acquired:
             return
         self._restore_pending = True
+        try:
+            self._restore(deadline)
+        except OSError:
+            raise
+        except Exception as exc:
+            if self.watchdog_fault is not None:
+                self.watchdog_fault(f"unexpected handback failure on {self.id}: {exc}")
+            raise
+
+    def _restore(self, deadline: float) -> None:
+        if self.watchdog_check is not None:
+            self.watchdog_check()
         self._check_identity()
         if self.enable_path is not None:
             self._restore_value(self.enable_path, self._saved_enable)
@@ -284,6 +330,8 @@ class HwmonPwmOutput(PwmOutput):
     def _set_percent(self, percent: float, *, safety: bool) -> None:
         self.acquire()
         raw = int(round(max(0.0, min(100.0, percent)) / 100.0 * PWM_MAX_RAW))
+        if self.watchdog_check is not None:
+            self.watchdog_check()
         self._check_identity()
         if self.enable_path is not None and _read_int(self.enable_path) != ENABLE_MANUAL:
             self.invalidate_command_cache()
@@ -321,6 +369,29 @@ class HwmonPwmOutput(PwmOutput):
         self._commanded_raw = raw
         self._safety_command = safety
         self._mismatch_since = mismatch_since
+
+    def in_firmware_mode(self) -> bool:
+        return self.enable_path is not None and _read_int(self.enable_path) == 2
+
+    def verify_manual_ownership(self) -> None:
+        self._check_identity()
+        if self.enable_path is None or _read_int(self.enable_path) != ENABLE_MANUAL:
+            raise OSError(f"manual ownership of {self.id} was lost or is unreadable")
+
+    def watchdog_registration(self) -> list:
+        return self._identity()
+
+    def verify_watchdog_recovery(self, saved: dict) -> None:
+        if (not isinstance(saved, dict) or type(saved.get("enable")) is not int or saved["enable"] != 2
+                or "value" not in saved or (saved["value"] is not None and
+                    (type(saved["value"]) is not int or not 0 <= saved["value"] <= PWM_MAX_RAW))
+                or saved.get("identity") != self._identity() or not self.in_firmware_mode()):
+            raise OSError(f"original output or saved firmware mode cannot be verified: {self.id}")
+
+    def finish_watchdog_recovery(self) -> None:
+        self.invalidate_command_cache()
+        self._restore_retry_at = None
+        self._restore_pending = self._acquired = False
 
     def _check_identity(self) -> None:
         try:
@@ -402,6 +473,10 @@ class HwmonBackend:
 
     def _pwms(self, chip_dir: Path, device: DeviceInfo) -> list[PwmOutput]:
         result: list[PwmOutput] = []
+        watchdog_path = chip_dir / "fan_control_watchdog"
+        watchdog = None
+        if device.chip in {"nct6683", "nct6686", "nct6687"} and watchdog_path.exists():
+            watchdog = HwmonWatchdog(watchdog_path, _attribute_identity(watchdog_path))
         for path in sorted(chip_dir.glob("pwm[0-9]*"), key=_channel_sort_key):
             if not re.fullmatch(r"pwm\d+", path.name):
                 continue
@@ -415,6 +490,7 @@ class HwmonBackend:
                     device=device,
                     path=path,
                     enable_path=enable_path if enable_path.exists() else None,
+                    watchdog=watchdog,
                     can_stop=True,
                 )
             )

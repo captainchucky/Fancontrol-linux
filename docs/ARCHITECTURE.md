@@ -173,6 +173,79 @@ records remain available for recovery at the next startup.
 The failsafe is deliberately *high*. A fan running faster than it needs to is
 noisy; a fan that stopped because a sensor went away is a dead chip.
 
+## Optional kernel watchdog
+
+Set `settings.watchdog_seconds` to opt in. The default `0` leaves kernel
+watchdog protection disabled. FanControl recognizes `fan_control_watchdog`
+only on hwmon names covered by the verified out-of-tree nct6687 driver
+(`nct6683`, `nct6686`, `nct6687`). Each recognized hwmon device gets one
+shared lease. Other backends, including NVIDIA, retain their usual behavior.
+
+The exact driver revision, [nct6687d 3e48610](https://github.com/Fred78290/nct6687d/blob/3e48610/nct6687.c#L1108),
+returns the configured duration, including while expiry restoration is being
+retried. A positive write starts a new deadline. Writing zero cancels work
+without restoring the fans. Driver expiry restores saved targets and modes
+for the whole device, retrying failed channels every second. Suspend
+cancels the worker and resume schedules it against the previous jiffies
+deadline, which excludes system sleep.
+
+Opt in only when FanControl is the sole controller of the device. It
+requires zero watchdog readback, automatic mode (2) on all exposed outputs
+before arming, and a matching device identity. It records a device session
+before arming and an output's original settings before manual acquisition.
+Recognized devices also record a session before opt-out manual control.
+That lets an observed foreign lease remain latched across restart even if
+the journal becomes unwritable after acquisition.
+The sysfs interface has no ownership token or compare-and-swap. Checks and
+FanControl's journal lock cannot rule out an external writer racing the
+daemon or refreshing the same duration.
+
+FanControl accepts 10–300 seconds, with duration greater than four control
+intervals. It considers renewal after half the lease, reserves the last
+quarter against late sysfs operations, and withholds renewal if an
+iteration takes longer than a quarter of the lease. For example, at a
+one-second update interval a 30-second lease targets renewal from 15 seconds
+and leaves a 7.5-second reserve. A healthy iteration completes under this
+budget, verifies device and manual ownership, and returns accepted or
+deduplicated commands with readable PWM, plus readable tachometers where
+assigned and no detected stall. Critical temperature or a temperature
+evaluation error permits renewal only if the nonzero safety target was
+accepted at its requested duty. A capped or slewing safety command may
+withhold renewal. The absence of
+feedback or successful writes does not start an independent heartbeat.
+
+Expiry, lost or ambiguous ownership, renewal failure, or detected
+suspend/resume latches a device fault. The daemon stops manipulating its
+channels and lets the driver restore them. An unchanged boot-time offset
+is required while leased, with a one-second tolerance for clock sampling;
+shorter sleeps may pass ordinary mode and lease checks. Restart with an
+unresolved device session also latches the fault. Status reports configured
+duration, daemon ownership, degraded health and latch reason under
+`watchdogs`. A nonzero duration alone cannot prove the lease is live or
+ours. Device removal/replacement leaves recovery records in place.
+
+Shutdown, disabling control, and configuration or inventory changes
+restore outputs under the existing lease before disarm. Outputs with a watchdog session, including opt-out sessions on recognized
+devices, are restored at shutdown even with `restore_on_exit=false`. Failed or
+unverified handback keeps the watchdog armed for kernel recovery. Pause
+before changing a live lease duration. Calibration of protected outputs is
+blocked until calibration can meet the lease-health requirements.
+
+After a fault, an operator must confirm exclusive access, independently
+verify firmware handback, and disable control in the configuration. With
+the daemon stopped, run `fancontrold --acknowledge-watchdog DEVICE` using
+the same configuration and journal. Use the `watchdog:...` key from status.
+The command takes the journal lock and discovers hardware without starting
+normal daemon recovery or shutting down active outputs. It requires the same
+device and channel registration, configured duration zero, verified saved
+firmware modes, and matching recovery records. It performs no hardware
+writes and reports any unrelated records it preserves. Newly written
+sessions include identities for all registered channel attributes. Older
+sessions verify the watchdog attribute identity and channel list plus any
+available per-output identity records. Control must be explicitly enabled
+later. Unmatched hardware or an opt-out session that began in manual mode
+requires separate operator review.
+
 ## D-Bus interface
 
 Bus name `org.fancontrol.Daemon`, path `/org/fancontrol/Daemon`, interface

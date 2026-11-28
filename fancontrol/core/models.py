@@ -334,6 +334,8 @@ class Settings:
 
     #: Seconds between evaluations of the control loop.
     update_interval: float = 1.0
+    #: Opt in to the device-level hwmon watchdog on recognized drivers.
+    watchdog_seconds: int = 0
     #: Above this temperature every managed fan is forced to 100%.
     critical_temperature: float = 90.0
     #: Percentage used when a sensor a curve depends on is unavailable.
@@ -412,6 +414,9 @@ def validate(config: Config) -> list[str]:
     """
 
     problems: list[str] = []
+    seconds = config.settings.watchdog_seconds
+    if type(seconds) is not int or (seconds != 0 and not 10 <= seconds <= 300):
+        problems.append("watchdog_seconds must be 0 (disabled) or an integer from 10 to 300")
     curve_ids = {c.id for c in config.curves}
     control_ids = {c.id for c in config.controls}
 

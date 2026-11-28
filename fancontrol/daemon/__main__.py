@@ -55,6 +55,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true",
         help="read sensors and evaluate curves, but never write a PWM value",
     )
+    parser.add_argument(
+        "--acknowledge-watchdog", metavar="DEVICE",
+        help="clear a verified watchdog fault offline with control disabled in the configuration",
+    )
     return parser
 
 
@@ -62,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _setup_logging(args.verbose)
 
-    if not args.session and not args.no_dbus and os.geteuid() != 0:
+    if not args.session and not args.no_dbus and not args.acknowledge_watchdog and os.geteuid() != 0:
         log.warning(
             "not running as root: PWM outputs are not writable and registering "
             "on the system bus will fail. Use --session for a test run."
@@ -70,6 +74,17 @@ def main(argv: list[str] | None = None) -> int:
 
     config_path = args.config or config_module.default_config_path(args.session)
     service = FanControlService(config_path=config_path, session=args.session, read_only=args.dry_run)
+
+    if args.acknowledge_watchdog is not None:
+        result = service.acknowledge_watchdog_offline(args.acknowledge_watchdog)
+        if result["remaining_records"]:
+            log.warning("unrelated recovery records preserved: %s",
+                        ", ".join(result["remaining_records"]))
+        if not result["ok"]:
+            log.error("%s", result["error"])
+            return 1
+        log.info("watchdog fault acknowledged for %s", args.acknowledge_watchdog)
+        return 0
 
     try:
         service.start()

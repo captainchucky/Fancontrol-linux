@@ -337,6 +337,7 @@ class ControlEngine:
                 output.set_safety_percent(shaped)
             else:
                 output.set_percent(shaped)
+            entry["command_accepted"] = True
             rt.applied_percent = shaped
             rt.last_error = error
         except OSError as exc:
