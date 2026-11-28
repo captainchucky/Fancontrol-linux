@@ -97,8 +97,48 @@ One `ControlEngine.tick()`:
 | Any sensor a curve uses is above `critical_temperature` | Every managed fan goes to 100% |
 | A control's output has disappeared | Reported; nothing is written |
 | A fan reads 0 rpm while being driven | Flagged as stalled after five ticks |
-| The daemon is stopped | Every `pwm*_enable` is put back to the value the firmware had |
-| The daemon is killed with SIGKILL | Nothing can restore the fans at that moment. Held outputs are recorded in `/run/fancontrold/acquired.json`, so the next start hands them back before doing anything else |
+| The daemon is stopped | Held outputs are restored to their saved settings when `restore_on_exit` is enabled |
+| The daemon is killed with SIGKILL | The next start tries to restore outputs recorded in `/run/fancontrold/acquired.json` before running the control loop |
+
+### Output ownership and recovery
+
+The service saves the original state by atomic replacement before acquiring an
+output. It serializes access to the journal with an advisory lock. Session-mode
+and unprivileged local runs default to a journal next to their configuration.
+`FANCONTROL_STATE` overrides the location. Keep the journal on the same boot as
+the hardware state it records.
+
+For hwmon, acquisition verifies manual mode and restoration verifies the saved
+mode. When the original mode was manual or no enable attribute exists,
+restoration also waits briefly for the original raw PWM. Slow hardware can
+exceed the one-second wait per output. Shutdown limits the total software
+polling budget to six seconds. Driver calls can block independently. NVIDIA
+uses policy and manual target readback when the driver exposes it. Older drivers
+without policy readback retain NVML's default-fan restoration behavior.
+
+Hwmon checks attribute identity again after writing the journal and before
+changing the mode or duty. A driver rebind or sysfs topology change can still
+race the identity check and the subsequent write. NVIDIA verifies manual
+policy during acquisition when supported. If the mode setter fails, the first
+accepted speed command can establish manual mode and is followed by verification.
+On a driver without policy readback, accepted commands are logged as unverified.
+A failed verification leaves restoration pending and blocks further commands.
+
+Non-D-Bus SIGHUP only requests a reload. The control loop applies the request
+between iterations. Ordinary restoration exceptions are recorded per output
+while the remaining outputs are attempted.
+
+The journal file is synced before replacement. Its parent directory is not
+synced, so the same-boot process-crash recovery design does not guarantee
+durability across power loss.
+
+A failed restore remains in the journal and appears in `ownership_errors` in
+status JSON. Missing devices, old hwmon records without attribute identity, and
+records whose identity cannot be matched require review. Rescan retries pending
+recovery against the new inventory. A failed takeover or restore blocks new
+commands to that output while restoration is pending. With
+`restore_on_exit=false`, healthy outputs are intentionally retained and their
+records remain available for recovery at the next startup.
 
 The failsafe is deliberately *high*. A fan running faster than it needs to is
 noisy; a fan that stopped because a sensor went away is a dead chip.

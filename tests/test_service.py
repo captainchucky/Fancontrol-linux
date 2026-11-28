@@ -387,3 +387,424 @@ def test_calibration_waits_for_a_slow_fan_to_settle(service):
 
     stopping = CoastingFan([530, 300, 120, 0, 0])
     assert service._settled_rpm(stopping) == 0
+
+
+def _enable_outputs(service, count=1):
+    controls = service.config.controls[:count]
+    for control in controls:
+        control.enabled = True
+    return [service.registry.controls[control.output_id] for control in controls]
+
+
+def test_journal_exists_before_first_hardware_write(service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    original = hwmon._write_int
+    writes = []
+
+    def check_journal(path, value):
+        journal = json.loads(service._state_path.read_text())
+        assert journal[output.id]["enable"] == 2
+        assert journal[output.id]["identity"]
+        writes.append(path)
+        return original(path, value)
+
+    monkeypatch.setattr(hwmon, "_write_int", check_journal)
+    service.tick()
+    assert writes == [output.enable_path, output.path]
+
+
+def test_failed_journal_save_prevents_hardware_writes(service, monkeypatch):
+    from fancontrol.daemon import state
+
+    (output,) = _enable_outputs(service)
+    original_mode = output.enable_path.read_text()
+    original_pwm = output.path.read_text()
+
+    def cannot_save(*args):
+        raise OSError("journal unavailable")
+
+    monkeypatch.setattr(state, "save", cannot_save)
+    status = service.tick()
+    assert "journal unavailable" in next(iter(status["controls"].values()))["error"]
+    assert output.enable_path.read_text() == original_mode
+    assert output.path.read_text() == original_pwm
+    assert not output.acquired
+
+
+def test_partial_shutdown_keeps_only_failed_record_and_can_retry(service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    first, second = _enable_outputs(service, count=2)
+    service.tick()
+    original = hwmon._write_int
+    with monkeypatch.context() as patch:
+        patch.setattr(hwmon, "_write_int", lambda p, v: p != first.enable_path and original(p, v))
+        result = service.shutdown()
+        assert not result["ok"]
+        assert list(result["outputs"]) == [first.id]
+        assert first.acquired and not second.acquired
+        assert set(json.loads(service._state_path.read_text())) == {first.id}
+
+    assert service.shutdown()["ok"]
+    assert service.shutdown()["ok"]
+    assert not service._state_path.exists()
+
+
+def test_intentional_retention_keeps_original_recovery_record(service):
+    (output,) = _enable_outputs(service)
+    service.tick()
+    service.config.settings.restore_on_exit = False
+
+    assert service.shutdown() == {"ok": True, "retained": [output.id]}
+    assert output.enable_path.read_text().strip() == "1"
+    assert json.loads(service._state_path.read_text())[output.id]["enable"] == 2
+
+
+def test_failed_atomic_replacement_keeps_previous_record(service, monkeypatch):
+    from fancontrol.daemon import state
+
+    first, second = _enable_outputs(service, count=2)
+    first.set_percent(50)
+    before = service._state_path.read_bytes()
+
+    def cannot_replace(*args):
+        raise OSError("replacement failed")
+
+    monkeypatch.setattr(state.os, "replace", cannot_replace)
+    with pytest.raises(OSError, match="replacement failed"):
+        second.set_percent(50)
+    assert second.enable_path.read_text().strip() == "2"
+    assert service._state_path.read_bytes() == before
+
+
+def test_rescan_preserves_unresolved_record_and_rejects_replacement(service):
+    (output,) = _enable_outputs(service)
+    service.tick()
+    original = output.path
+    removed = original.with_suffix(".old")
+    original.rename(removed)
+
+    missing = service.rescan()
+    assert not missing["ok"]
+    assert "missing" in missing["outputs"][output.id]
+
+    original.write_text("95")
+    result = service.rescan()
+    assert not result["ok"]
+    assert "unmatched" in result["outputs"][output.id]
+    assert output.enable_path.read_text().strip() == "1"
+    service.tick()
+    assert original.read_text() == "95"
+
+    removed.replace(original)
+    assert service.rescan()["ok"]
+    assert output.enable_path.read_text().strip() == "2"
+    assert not service._state_path.exists()
+
+
+def test_reload_failure_remains_visible_and_retryable(service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    service.tick()
+    new_config = service.get_config()
+    new_config["controls"][0]["enabled"] = False
+    service.config_path.write_text(json.dumps(new_config))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hwmon, "_write_int", lambda path, value: False)
+        result = service.reload_config()
+        assert not result["ok"]
+        assert output.id in result["outputs"]
+        assert output.id in service.tick()["ownership_errors"]
+
+    assert service.rescan()["ok"]
+    assert not service._state_path.exists()
+
+
+def test_calibration_cleanup_failure_is_reported_and_retained(service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    control = service.config.controls[0]
+    original = hwmon._write_int
+    service.calibration_settle = 0
+
+    def fail_restore(path, value):
+        return False if path == output.enable_path and value == 2 else original(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hwmon, "_write_int", fail_restore)
+        result = service.calibrate(control.id, wait=True)
+        assert not result["ok"]
+        assert control.id not in service.engine.paused
+        assert output.id in service.get_status()["ownership_errors"]
+        assert not control.calibration
+        assert output.acquired
+
+    service.tick()
+    assert not output.acquired
+    assert not service._state_path.exists()
+
+
+def test_pause_cancels_calibration_and_restores_output(service, monkeypatch):
+    (output,) = _enable_outputs(service)
+    control = service.config.controls[0]
+    writing = threading.Event()
+
+    def settle(fan):
+        writing.set()
+        assert service._cancel_calibration.wait(2)
+        raise OSError("calibration cancelled")
+
+    monkeypatch.setattr(service, "_settled_rpm", settle)
+    assert service.calibrate(control.id)["ok"]
+    assert writing.wait(2)
+    assert not service.reload_config()["ok"]
+    assert not service.rescan()["ok"]
+    assert service.set_control_enabled(False)["ok"]
+    service._calibration_thread.join(timeout=2)
+    assert service.calibration[control.id]["state"] == "failed"
+    assert not output.acquired
+    assert not service._state_path.exists()
+
+
+def test_journal_lock_prevents_concurrent_recovery(service, registry):
+    other = FanControlService(config_path=service.config_path, registry=registry)
+    with pytest.raises(OSError, match="cannot lock ownership journal"):
+        other.start()
+
+
+def test_dry_run_leaves_pending_records_and_hardware_untouched(service, registry):
+    (output,) = _enable_outputs(service)
+    service.tick()
+    service.config.settings.restore_on_exit = False
+    assert service.shutdown()["ok"]
+    before = service._state_path.read_bytes()
+
+    dry_run = FanControlService(config_path=service.config_path, registry=registry, read_only=True)
+    dry_run.start()
+    _enable_outputs(dry_run)
+    dry_run.tick()
+    dry_run.shutdown()
+
+    assert service._state_path.read_bytes() == before
+    assert output.enable_path.read_text().strip() == "1"
+
+
+def test_preexisting_legacy_or_stale_records_are_kept_without_writes(service, registry):
+    (output,) = _enable_outputs(service)
+    service.tick()
+    service.config.settings.restore_on_exit = False
+    assert service.shutdown()["ok"]
+    record = json.loads(service._state_path.read_text())[output.id]
+    held = {output.id: {**record, "boot_id": "previous-boot"},
+            "hwmon:old:pwm1": {"enable": 2, "value": 30},
+            "bad-entry": 1}
+    service._state_path.write_text(json.dumps(held))
+    restarted = FanControlService(config_path=service.config_path, registry=registry)
+    restarted.start()
+    _enable_outputs(restarted)
+
+    status = restarted.tick()
+    assert "different boot" in status["ownership_errors"][output.id]
+    assert "missing" in status["ownership_errors"]["hwmon:old:pwm1"]
+    assert output.enable_path.read_text().strip() == "1"
+    assert json.loads(service._state_path.read_text()) == held
+    assert not restarted.shutdown()["ok"]
+
+
+def test_failed_journal_update_after_restoration_preserves_recovery_record(service, monkeypatch):
+    from fancontrol.daemon import state
+
+    (output,) = _enable_outputs(service)
+    service.tick()
+    before = service._state_path.read_bytes()
+
+    def cannot_save(*args):
+        raise OSError("journal unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "save", cannot_save)
+        assert not service.shutdown()["ok"]
+        assert output.enable_path.read_text().strip() == "2"
+        assert output.acquired
+        assert service._state_path.read_bytes() == before
+
+    assert service.shutdown()["ok"]
+    assert not service._state_path.exists()
+
+
+def test_master_pause_reports_failed_release(service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    service.tick()
+    with monkeypatch.context() as patch:
+        patch.setattr(hwmon, "_write_int", lambda *args: False)
+        result = service.set_control_enabled(False)
+        assert not result["ok"]
+        assert result["control_enabled"] is False
+        assert output.id in result["outputs"]
+    service.tick()
+    assert not output.acquired
+
+
+@pytest.mark.parametrize("operation", ["shutdown", "startup"])
+def test_restore_isolates_unexpected_exception(service, monkeypatch, operation):
+    from fancontrol.hw import hwmon
+
+    first, second = _enable_outputs(service, count=2)
+    service.tick()
+    if operation == "startup":
+        service.config.settings.restore_on_exit = False
+        assert service.shutdown()["ok"]
+
+    original = hwmon._write_int
+
+    def fail_first(path, value):
+        if path == first.enable_path:
+            raise RuntimeError("driver adapter failed unexpectedly")
+        return original(path, value)
+
+    monkeypatch.setattr(hwmon, "_write_int", fail_first)
+    if operation == "startup":
+        service = FanControlService(config_path=service.config_path, registry=service.registry)
+        service.start()
+        assert service.get_status()["ownership_errors"] == {
+            first.id: "driver adapter failed unexpectedly"
+        }
+    result = service.shutdown()
+    assert not result["ok"]
+    assert result["outputs"] == {first.id: "driver adapter failed unexpectedly"}
+    assert set(json.loads(service._state_path.read_text())) == {first.id}
+    assert second.enable_path.read_text().strip() == "2"
+
+
+def test_restore_does_not_catch_keyboard_interrupt(service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    service.tick()
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(hwmon, "_write_int", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        service.shutdown()
+    assert output.id in json.loads(service._state_path.read_text())
+
+
+@pytest.mark.parametrize("original_mode", [None, 1, 2])
+def test_journaled_acquire_detects_replacement_before_any_write(service, monkeypatch, original_mode):
+    from fancontrol.daemon import state
+
+    (output,) = _enable_outputs(service)
+    if original_mode is None:
+        output.enable_path.unlink()
+        output.enable_path = None
+    else:
+        output.enable_path.write_text(str(original_mode))
+    original_save = state.save
+
+    def replace_device_after_record(held, path):
+        original_save(held, path)
+        output.path.rename(output.path.with_suffix(".old"))
+        output.path.write_text("42")
+
+    monkeypatch.setattr(state, "save", replace_device_after_record)
+    with pytest.raises(OSError, match="no longer identifies"):
+        output.set_percent(77)
+    if original_mode is not None:
+        assert output.enable_path.read_text() == str(original_mode)
+    assert output.path.read_text() == "42"
+    assert output.restore_pending
+    assert output.id in json.loads(service._state_path.read_text())
+    with pytest.raises(OSError, match="incomplete restoration"):
+        output.set_percent(78)
+
+
+def test_no_dbus_sighup_reloads_between_ticks(service, monkeypatch):
+    import signal
+
+    from fancontrol.daemon import __main__ as daemon_main, state
+
+    (output,) = _enable_outputs(service)
+    original_save = state.save
+    original_reload = service.reload_config
+    original_tick = service.tick
+    events = []
+    ticks = 0
+
+    def save_and_signal(held, path):
+        original_save(held, path)
+        if held:
+            events.append("intent persisted")
+            signal.raise_signal(signal.SIGHUP)
+            assert events == ["intent persisted"]
+            assert output.enable_path.read_text().strip() == "2"
+
+    def reload():
+        events.append("reload")
+        assert output.acquired
+        assert output.enable_path.read_text().strip() == "1"
+        return original_reload()
+
+    def tick():
+        nonlocal ticks
+        ticks += 1
+        if ticks > 2:
+            service.stop()
+        return original_tick()
+
+    def notify(status):
+        events.append("tick finished")
+        if "reload" in events:
+            service.stop()
+
+    # Keep the real registered handlers scoped to the test.
+    restore_handlers = {sig: signal.getsignal(sig)
+                        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    monkeypatch.setattr(daemon_main, "FanControlService", lambda **kwargs: service)
+    monkeypatch.setattr(daemon_main, "_notify_systemd", lambda *args: None)
+    monkeypatch.setattr(state, "save", save_and_signal)
+    monkeypatch.setattr(service, "reload_config", reload)
+    monkeypatch.setattr(service, "tick", tick)
+    service.config.settings.update_interval = 0.2
+    service.add_listener(notify)
+    try:
+        assert daemon_main.main(["--no-dbus", "--session"]) == 0
+    finally:
+        service.stop()
+        for sig, original in restore_handlers.items():
+            signal.signal(sig, original)
+
+    assert events == ["intent persisted", "tick finished", "reload", "tick finished"]
+    assert output.enable_path.read_text().strip() == "2"
+
+
+def test_rescan_reports_failed_release_even_when_replay_recovers_it(service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    service.tick()
+    original = hwmon._write_int
+    failed = False
+
+    def fail_once(path, value):
+        nonlocal failed
+        if not failed and path == output.enable_path:
+            failed = True
+            raise RuntimeError("intermittent restore exception")
+        return original(path, value)
+
+    monkeypatch.setattr(hwmon, "_write_int", fail_once)
+    result = service.rescan()
+    assert not result["ok"]
+    assert result["outputs"] == {output.id: "intermittent restore exception"}
+    assert output.enable_path.read_text().strip() == "2"
+    assert not service._state_path.exists()
+    assert service.rescan()["ok"]

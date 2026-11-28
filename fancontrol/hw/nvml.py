@@ -193,6 +193,17 @@ class Nvml:
         )
         return float(value.value)
 
+    def fan_control_policy(self, handle: c_void_p, fan: int) -> int:
+        return self._fan_setting("nvmlDeviceGetFanControlPolicy_v2", handle, fan)
+
+    def fan_target_percent(self, handle: c_void_p, fan: int) -> int:
+        return self._fan_setting("nvmlDeviceGetTargetFanSpeed", handle, fan)
+
+    def _fan_setting(self, function: str, handle: c_void_p, fan: int) -> int:
+        value = c_uint()
+        self._check(self._fn(function)(handle, c_uint(fan), byref(value)), function)
+        return value.value
+
     def fan_rpm(self, handle: c_void_p, fan: int) -> float | None:
         """RPM readback. Only newer drivers implement it."""
 

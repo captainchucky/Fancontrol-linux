@@ -2,6 +2,9 @@
 
 ## Unreleased (1.2.0)
 
+* Save fan recovery state before taking control, verify restoration where supported,
+  and keep unresolved outputs in the recovery journal.
+
 ### Installing
 
 * An Arch Linux package in the AUR, maintained by W1zago: `yay -S

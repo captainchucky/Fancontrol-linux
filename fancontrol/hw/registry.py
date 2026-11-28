@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterable
 
 from .base import Backend, FanSensor, PwmOutput, TempSensor
 from .hwmon import HwmonBackend
@@ -88,12 +89,25 @@ class HardwareRegistry:
             "controls": [c.to_dict() for c in self.controls.values()],
         }
 
-    def release_all(self) -> None:
-        for control in self.controls.values():
+    def release_all(
+        self, output_ids: Iterable[str] | None = None, *, deadline: float | None = None
+    ) -> dict[str, str]:
+        ids = self.controls.keys() if output_ids is None else output_ids
+        errors = {}
+        for output_id in sorted(ids):
+            control = self.controls.get(output_id)
+            if control is None:
+                continue
             try:
-                control.release()
-            except Exception:
-                log.exception("failed to release %s", control.id)
+                if deadline is None:
+                    control.release()
+                else:
+                    control.release_before(deadline)
+            except Exception as exc:
+                errors[control.id] = str(exc) or type(exc).__name__
+                log.error("failed to release %s: %s", control.id, errors[control.id],
+                          exc_info=not isinstance(exc, OSError))
+        return errors
 
     def close(self) -> None:
         for backend in self.backends:

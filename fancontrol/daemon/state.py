@@ -6,7 +6,7 @@ was last given - a stuck fan that no later run will touch, because a fresh
 daemon has no reason to think that output is anything to do with it.
 
 So while an output is held, it is recorded here along with what restoring it
-needs. The next start reads the file, hands back anything listed and clears it.
+needs. The next start reads the file, tries to restore each listed output and removes only verified records.
 
 The file lives under ``/run``, which is exactly the right lifetime: it survives
 a crash, and a reboot wipes it because a reboot reloads the driver and resets
@@ -15,44 +15,67 @@ the outputs anyway.
 
 from __future__ import annotations
 
+import fcntl
 import json
-import logging
 import os
+import tempfile
 from pathlib import Path
-from typing import Any
-
-log = logging.getLogger(__name__)
+from typing import Any, BinaryIO
 
 DEFAULT_PATH = Path("/run/fancontrold/acquired.json")
 
 
-def state_path() -> Path:
-    return Path(os.environ.get("FANCONTROL_STATE", DEFAULT_PATH))
+def state_path(default: Path = DEFAULT_PATH) -> Path:
+    return Path(os.environ.get("FANCONTROL_STATE", default))
 
 
-def load(path: Path | None = None) -> dict[str, dict[str, Any]]:
-    path = path or state_path()
+def lock(path: Path) -> BinaryIO:
+    """Serialize recovery and journal updates by processes using this path."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = path.with_name(f"{path.name}.lock").open("ab")
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        stream.close()
+        raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+    return stream
+
+
+def boot_id() -> str:
+    return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+
+def load(path: Path) -> dict[str, Any]:
     try:
         raw = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {}
+    except (ValueError, OSError) as exc:
+        raise OSError(f"cannot read ownership journal {path}: {exc}") from exc
     if not isinstance(raw, dict):
-        return {}
-    return {key: value for key, value in raw.items() if isinstance(value, dict)}
+        raise OSError(f"invalid ownership journal {path}: expected an object")
+    # Keep malformed entries on disk for review. The backend validates each
+    # record against the discovered output before any recovery writes.
+    return raw
 
 
-def save(held: dict[str, dict[str, Any]], path: Path | None = None) -> None:
-    path = path or state_path()
+def save(held: dict[str, Any], path: Path) -> None:
+    temporary = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if held:
-            path.write_text(json.dumps(held))
-        else:
+        if not held:
             path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(held, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
     except OSError as exc:
-        # Not fatal: it only costs the recovery, not the fan control.
-        log.debug("cannot write %s: %s", path, exc)
-
-
-def clear(path: Path | None = None) -> None:
-    save({}, path)
+        raise OSError(f"cannot update ownership journal {path}: {exc}") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

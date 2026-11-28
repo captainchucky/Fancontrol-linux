@@ -202,7 +202,7 @@ def serve(service: FanControlService, session: bool = False) -> int:
     except KeyboardInterrupt:
         log.info("interrupted")
     finally:
-        service.shutdown()
+        service.stop()
         try:
             bus.unregister_service(BUS_NAME)
             bus.disconnect()

@@ -17,7 +17,14 @@ from ctypes import c_void_p
 from dataclasses import dataclass, field
 
 from .base import DeviceInfo, FanSensor, PwmOutput, TempSensor, sanitize
-from .nvml import NVML_FAN_POLICY_MANUAL, PERMANENT_SET_FAILURES, Nvml, NvmlError
+from .nvml import (
+    NVML_ERROR_NOT_SUPPORTED,
+    NVML_FAN_POLICY_MANUAL,
+    NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW,
+    PERMANENT_SET_FAILURES,
+    Nvml,
+    NvmlError,
+)
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +64,9 @@ class NvidiaPwmOutput(PwmOutput):
     writable: bool = True
     refusal: str = ""
     _acquired: bool = False
+    _saved_policy: int | None = None
+    _saved_target: int | None = None
+    _verify_on_submit: bool = field(default=False, init=False)
 
     @property
     def acquired(self) -> bool:
@@ -68,37 +78,110 @@ class NvidiaPwmOutput(PwmOutput):
         except NvmlError:
             return None
 
+    def saved_state(self) -> dict:
+        return {"policy": self._saved_policy, "target": self._saved_target}
+
     def adopt(self, state: dict) -> None:
-        # There is nothing to remember: handing a GPU fan back is one call.
-        self._acquired = True
+        policy = state.get("policy")
+        target = state.get("target")
+        if state and (
+            set(state) != {"policy", "target"}
+            or (policy is not None and (
+                type(policy) is not int
+                or policy not in (NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW, NVML_FAN_POLICY_MANUAL)
+            ))
+            or (policy == NVML_FAN_POLICY_MANUAL
+                and (type(target) is not int or not 0 <= target <= 100))
+            or (policy != NVML_FAN_POLICY_MANUAL and target is not None)
+        ):
+            raise OSError(f"invalid NVIDIA recovery record for {self.id}")
+        self._saved_policy, self._saved_target = policy, target
+        self._acquired = self._restore_pending = True
+
+    def _read_policy(self) -> int | None:
+        try:
+            return self.nvml.fan_control_policy(self.handle, self.fan_index)
+        except NvmlError as exc:
+            if exc.code == NVML_ERROR_NOT_SUPPORTED:
+                return None
+            raise
 
     def acquire(self) -> None:
-        # NVML has no separate "take control" call: writing a speed switches
-        # the fan to manual, and nvmlDeviceSetDefaultFanSpeed_v2 gives it back.
-        # Some drivers want the policy set first; older ones have no such call,
-        # so a failure here is not worth reporting.
+        if self._restore_pending:
+            raise OSError(f"{self.id} has an incomplete restoration")
+        if self._acquired:
+            return
+        try:
+            policy = self._read_policy()
+            target = None
+            if policy == NVML_FAN_POLICY_MANUAL:
+                target = self.nvml.fan_target_percent(self.handle, self.fan_index)
+                if not 0 <= target <= 100:
+                    raise OSError(f"invalid NVIDIA manual target for {self.id}: {target}")
+            elif policy not in (None, NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW):
+                raise OSError(f"unrecognized NVIDIA fan policy for {self.id}: {policy}")
+        except NvmlError as exc:
+            raise OSError(f"cannot read original fan settings on {self.id}: {exc}") from exc
+        self._saved_policy, self._saved_target = policy, target
+        self._before_acquire()
+        self._acquired = True
+        self._verify_on_submit = True
+        # A speed command can enter manual mode on drivers without the policy
+        # setter. Verify that transition after the first accepted speed.
         try:
             self.nvml.set_fan_control_policy(
                 self.handle, self.fan_index, NVML_FAN_POLICY_MANUAL
             )
         except NvmlError as exc:
             log.debug("%s: fan control policy not set: %s", self.id, exc)
-        self._acquired = True
+        else:
+            if policy is not None:
+                self._verify_manual_policy()
+
+    def _verify_manual_policy(self) -> None:
+        self._restore_pending = True
+        try:
+            policy = self._read_policy()
+        except NvmlError as exc:
+            raise OSError(f"cannot verify manual NVIDIA fan policy for {self.id}: {exc}") from exc
+        if policy == NVML_FAN_POLICY_MANUAL:
+            log.debug("%s: verified manual NVIDIA fan policy", self.id)
+        elif policy is None and self._saved_policy is None:
+            log.info("%s: NVML accepted the speed command without policy readback", self.id)
+        else:
+            raise OSError(f"cannot verify manual NVIDIA fan policy for {self.id} (read {policy})")
+        self._verify_on_submit = False
+        self._restore_pending = False
 
     def release(self) -> None:
         if not self._acquired:
             return
+        self._restore_pending = True
         try:
-            self.nvml.set_fan_default(self.handle, self.fan_index)
+            current = self._read_policy()
+            if self._saved_target is not None:
+                if (current != NVML_FAN_POLICY_MANUAL
+                        or self.nvml.fan_target_percent(self.handle, self.fan_index) != self._saved_target):
+                    self.nvml.set_fan_percent(self.handle, self.fan_index, self._saved_target)
+                if (self._read_policy() != NVML_FAN_POLICY_MANUAL
+                        or self.nvml.fan_target_percent(self.handle, self.fan_index) != self._saved_target):
+                    raise OSError(f"cannot verify original NVIDIA fan target for {self.id}")
+            elif current != NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW:
+                self.nvml.set_fan_default(self.handle, self.fan_index)
+                after = self._read_policy()
+                if after != NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW and (
+                    self._saved_policy is not None or after is not None
+                ):
+                    raise OSError(f"cannot verify automatic NVIDIA fan policy for {self.id}")
         except NvmlError as exc:
-            log.warning("cannot restore automatic fan control on %s: %s", self.id, exc)
+            raise OSError(f"cannot restore NVIDIA fan settings on {self.id}: {exc}") from exc
+        self._after_restore()
         self._acquired = False
 
     def set_percent(self, percent: float) -> None:
         if not self.writable:
             raise OSError(self.refusal)
-        if not self._acquired:
-            self.acquire()
+        self.acquire()
 
         value = int(round(max(0.0, min(100.0, percent))))
         try:
@@ -115,7 +198,8 @@ class NvidiaPwmOutput(PwmOutput):
                 log.warning("%s: %s", self.id, self.refusal)
                 raise OSError(self.refusal) from exc
             raise OSError(str(exc)) from exc
-        self._acquired = True
+        if self._verify_on_submit:
+            self._verify_manual_policy()
 
     def to_dict(self) -> dict:
         data = super().to_dict()
@@ -132,13 +216,11 @@ class NvidiaBackend:
 
     def __init__(self) -> None:
         self.nvml = Nvml()
-        self._outputs: list[NvidiaPwmOutput] = []
 
     def discover(self) -> tuple[list[TempSensor], list[FanSensor], list[PwmOutput]]:
         temps: list[TempSensor] = []
         fans: list[FanSensor] = []
         pwms: list[PwmOutput] = []
-        self._outputs = []
 
         if not self.nvml.init():
             return temps, fans, pwms
@@ -208,13 +290,7 @@ class NvidiaBackend:
                     )
                 )
 
-        self._outputs = [p for p in pwms if isinstance(p, NvidiaPwmOutput)]
         return temps, fans, pwms
 
     def close(self) -> None:
-        for output in self._outputs:
-            try:
-                output.release()
-            except OSError:
-                log.exception("failed to release %s", output.id)
         self.nvml.shutdown()

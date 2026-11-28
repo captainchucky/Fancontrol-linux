@@ -95,6 +95,9 @@ class LocalBackend:
     def version(self) -> str:
         return __version__
 
+    def close(self) -> None:
+        self._service.shutdown()
+
 
 def connect(args: argparse.Namespace):
     if args.local:
@@ -732,7 +735,7 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(None, args)
     try:
         client = connect(args)
-    except DaemonError as exc:
+    except (DaemonError, OSError) as exc:
         print(red(str(exc)))
         return 1
     try:
@@ -742,6 +745,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except KeyboardInterrupt:
         return 130
+    finally:
+        if isinstance(client, LocalBackend):
+            client.close()
 
 
 if __name__ == "__main__":

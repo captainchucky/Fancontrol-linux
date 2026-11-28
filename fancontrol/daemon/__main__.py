@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     config_path = args.config or config_module.default_config_path(args.session)
-    service = FanControlService(config_path=config_path, session=args.session)
+    service = FanControlService(config_path=config_path, session=args.session, read_only=args.dry_run)
 
     try:
         service.start()
@@ -93,12 +93,24 @@ def main(argv: list[str] | None = None) -> int:
         _notify_systemd("STOPPING=1")
         service.stop()
 
+    reload_requested = reload_processed = None
+
     def handle_reload(_signum, _frame):
+        nonlocal reload_requested
+        reload_requested = object()
+
+    def reload_if_requested():
+        nonlocal reload_processed
+        request = reload_requested
+        if request is reload_processed:
+            return
+        reload_processed = request
         log.info("reloading configuration")
         result = service.reload_config()
         if not result.get("ok"):
             log.error("reload failed: %s", result.get("error"))
 
+    exit_code = 0
     try:
         if args.no_dbus:
             # With a D-Bus service the signals belong to its main loop, which
@@ -109,11 +121,11 @@ def main(argv: list[str] | None = None) -> int:
             # Nothing registers on the bus in this mode, so announce readiness
             # here instead.
             _notify_systemd("READY=1")
-            service.run_forever()
-            return 0
-        from .dbus_service import serve
+            service.run_forever(before_tick=reload_if_requested)
+        else:
+            from .dbus_service import serve
 
-        return serve(service, session=args.session)
+            exit_code = serve(service, session=args.session)
     except ImportError:
         log.error(
             "dasbus is not installed, so the D-Bus service cannot be published. "
@@ -121,13 +133,13 @@ def main(argv: list[str] | None = None) -> int:
             "or run with "
             "--no-dbus to use the control loop on its own."
         )
-        return 1
+        exit_code = 1
     except KeyboardInterrupt:
-        return 0
+        pass
     finally:
-        # serve() shuts the service down on its own way out; calling it again
-        # is harmless and covers the error paths that never reach it.
-        service.shutdown()
+        if not service.shutdown()["ok"]:
+            exit_code = 1
+    return exit_code
 
 
 if __name__ == "__main__":

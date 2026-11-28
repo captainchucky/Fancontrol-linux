@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 
 def sanitize(part: str) -> str:
@@ -95,6 +95,34 @@ class PwmOutput:
     #: True when the hardware can actually stop the fan at 0%.
     can_stop: bool = True
 
+    _record_acquisition: Callable[[PwmOutput], None] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _record_restoration: Callable[[PwmOutput], None] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _restore_pending: bool = field(default=False, init=False)
+
+    def track_ownership(
+        self, acquire: Callable[[PwmOutput], None], release: Callable[[PwmOutput], None]
+    ) -> None:
+        """Attach the service's recovery journal to hardware transitions."""
+        self._record_acquisition = acquire
+        self._record_restoration = release
+
+    @property
+    def restore_pending(self) -> bool:
+        return self._restore_pending
+
+    def _before_acquire(self) -> None:
+        if self._record_acquisition is not None:
+            self._record_acquisition(self)
+
+    def _after_restore(self) -> None:
+        if self._record_restoration is not None:
+            self._record_restoration(self)
+        self._restore_pending = False
+
     def read_percent(self) -> float | None:
         """Current duty cycle in percent, or ``None`` if unreadable."""
         raise NotImplementedError
@@ -108,8 +136,12 @@ class PwmOutput:
         raise NotImplementedError
 
     def release(self) -> None:
-        """Hand the output back to the firmware."""
+        """Restore the saved state or raise OSError and retain ownership."""
         raise NotImplementedError
+
+    def release_before(self, deadline: float) -> None:
+        """Restore with a deadline for any software polling."""
+        self.release()
 
     @property
     def acquired(self) -> bool:

@@ -84,7 +84,7 @@ def test_the_firmware_gets_the_fan_back(lifecycle):
 
 
 def test_it_says_so_in_the_log(lifecycle):
-    assert "handed back to the firmware" in lifecycle["log"]
+    assert "restored acquired outputs to their saved settings" in lifecycle["log"]
 
 
 # ----------------------------------------------------------------------

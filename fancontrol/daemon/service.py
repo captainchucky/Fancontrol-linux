@@ -11,14 +11,16 @@ them as JSON.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 
 from ..core import config as config_module
 from ..core.engine import ControlEngine
 from ..core.models import Config, validate
+from ..hw.base import PwmOutput
 from ..hw.registry import HardwareRegistry
 from ..importer.fancontrol_json import FanControlImporter
 from ..importer.mapping import HardwareMapper
@@ -48,6 +50,7 @@ class FanControlService:
         config_path: Path | None = None,
         registry: HardwareRegistry | None = None,
         session: bool = False,
+        read_only: bool = False,
     ) -> None:
         self.config_path = config_path or config_module.default_config_path(session)
         self.registry = registry if registry is not None else HardwareRegistry()
@@ -62,9 +65,19 @@ class FanControlService:
         #: Longest a single calibration step may wait for the fan to settle.
         self.calibration_max_wait = 30.0
         self._calibration_thread: threading.Thread | None = None
+        self._cancel_calibration = threading.Event()
+        self._closed = False
+        self._read_only = read_only
+        self._journal_lock: BinaryIO | None = None
+        self._boot_id: str | None = None
 
         #: Outputs recorded as held, so the file is only rewritten on a change.
         self._held: dict[str, Any] = {}
+        self._recovery_errors: dict[str, str] = {}
+        self._state_path = state.state_path(
+            self.config_path.with_name(f"{self.config_path.name}.acquired.json")
+            if session or os.geteuid() != 0 else state.DEFAULT_PATH
+        )
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -76,6 +89,19 @@ class FanControlService:
     def start(self) -> None:
         """Discover hardware and load (or create) the configuration."""
 
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+            self._journal_lock = state.lock(self._state_path)
+            try:
+                self._boot_id = state.boot_id()
+                self._held = state.load(self._state_path)
+            except OSError:
+                self._journal_lock.close()
+                self._journal_lock = None
+                raise
         self.registry.discover()
         self._recover_outputs()
         try:
@@ -95,39 +121,62 @@ class FanControlService:
         self.engine = ControlEngine(self.registry, self.config)
 
     def _recover_outputs(self) -> None:
-        """Hand back anything a previous run was holding when it was killed."""
-
-        held = state.load()
-        if not held:
-            return
-        for output_id, saved in held.items():
+        """Restore journaled outputs against the current inventory."""
+        for output in self.registry.controls.values():
+            output.track_ownership(self._record_acquisition, self._record_restoration)
+        for output_id, saved in list(self._held.items()):
             output = self.registry.controls.get(output_id)
-            if output is None:
-                continue
             try:
-                output.adopt(saved)
+                if output is None:
+                    raise OSError("output is missing")
+                if not isinstance(saved, dict):
+                    raise OSError("invalid recovery record")
+                record_boot = saved.get("boot_id")
+                if "boot_id" in saved and record_boot != self._boot_id:
+                    raise OSError("recovery record is from a different boot")
+                output.adopt({key: value for key, value in saved.items() if key != "boot_id"})
                 output.release()
-                log.warning(
-                    "%s was still held by a previous run; handed it back to the firmware",
-                    output_id,
-                )
-            except (OSError, NotImplementedError):
-                log.exception("could not hand %s back", output_id)
-        state.clear()
+            except Exception as exc:
+                self._recovery_errors[output_id] = str(exc) or type(exc).__name__
+                log.error("could not hand %s back: %s", output_id,
+                          self._recovery_errors[output_id], exc_info=not isinstance(exc, OSError))
+            else:
+                log.warning("%s was still held by a previous run; restored its saved settings",
+                            output_id)
 
-    def _remember_outputs(self) -> None:
-        """Keep the on-disk record of held outputs in step with reality."""
+    def _record_acquisition(self, output: PwmOutput) -> None:
+        if self._read_only:
+            raise OSError("dry run: hardware writes are disabled")
+        if output.id in self._held:
+            raise OSError(f"{output.id} has an unresolved recovery record")
+        record = {**output.saved_state(), "boot_id": self._boot_id}
+        held = {**self._held, output.id: record}
+        try:
+            state.save(held, self._state_path)
+        except OSError as exc:
+            log.error("%s", exc)
+            raise
+        self._held = held
 
-        held = {
-            output_id: output.saved_state()
-            for output_id, output in self.registry.controls.items()
-            if output.acquired
-        }
-        if held != self._held:
-            state.save(held)
-            self._held = held
+    def _record_restoration(self, output: PwmOutput) -> None:
+        held = self._held.copy()
+        held.pop(output.id, None)
+        state.save(held, self._state_path)
+        self._held = held
+        self._recovery_errors.pop(output.id, None)
 
-    def run_forever(self) -> None:
+    def _calibrating(self) -> bool:
+        return self._calibration_thread is not None and self._calibration_thread.is_alive()
+
+    def _status_details(self, status: dict[str, Any]) -> dict[str, Any]:
+        status["calibration"] = {k: dict(v) for k, v in self.calibration.items()}
+        status["ownership_errors"] = dict(self._recovery_errors)
+        for output in self.registry.controls.values():
+            if output.restore_pending:
+                status["ownership_errors"].setdefault(output.id, "restoration is incomplete")
+        return status
+
+    def run_forever(self, *, before_tick: Callable[[], None] | None = None) -> None:
         """Drive the control loop until :meth:`stop` is called."""
 
         if self.engine is None:
@@ -136,6 +185,8 @@ class FanControlService:
         while not self._stop.is_set():
             started = time.monotonic()
             try:
+                if before_tick is not None:
+                    before_tick()
                 status = self.tick()
             except Exception:
                 log.exception("control loop tick failed")
@@ -151,32 +202,65 @@ class FanControlService:
 
     def stop(self) -> None:
         self._stop.set()
-        if self._thread is not None:
-            self._thread.join(timeout=5)
+        self._cancel_calibration.set()
 
-    def shutdown(self) -> None:
-        """Stop the loop and give every fan back to the firmware."""
-
+    def shutdown(self) -> dict[str, Any]:
+        """Stop writers, restore held outputs and close the hardware backends."""
         self.stop()
-        with self._lock:
-            if self.engine is not None:
-                self.engine.shutdown()
-            self.registry.close()
-            # Everything is back with the firmware, so there is nothing left
-            # for a future run to recover.
-            state.clear()
-            self._held = {}
-        log.info("daemon stopped, fan control handed back to the firmware")
+        for thread in (self._thread, self._calibration_thread):
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=2)
+        if not self._lock.acquire(timeout=2):
+            log.error("daemon stopped with ownership unresolved: hardware operation still running")
+            return fail("hardware operation still running")
+        try:
+            if self._closed:
+                return self._shutdown_result
+            retained = []
+            output_ids = self.registry.controls.keys()
+            if self.engine is not None and not self.config.settings.restore_on_exit:
+                retained = sorted(
+                    output.id for output in self.registry.controls.values()
+                    if output.acquired and not output.restore_pending
+                )
+                output_ids = output_ids - set(retained)
+            errors = self.registry.release_all(output_ids, deadline=time.monotonic() + 6)
+            result = self._restoration_result(errors, retained=retained)
+            if result["ok"]:
+                self.registry.close()
+                if self._journal_lock is not None:
+                    self._journal_lock.close()
+                self._closed = True
+                self._shutdown_result = result
+            if not result["ok"]:
+                log.error("daemon stopped with unresolved output ownership: %s", result["outputs"])
+            elif retained:
+                log.info("daemon stopped with restore_on_exit disabled; retained outputs: %s", retained)
+            else:
+                log.info("daemon stopped, restored acquired outputs to their saved settings")
+            return result
+        finally:
+            self._lock.release()
+
+    def _restoration_result(
+        self, errors: dict[str, str] | None = None, *, retained: list[str] | None = None
+    ) -> dict[str, Any]:
+        retained = retained or []
+        unresolved = self._recovery_errors | (errors or {})
+        for output_id in self._held.keys() - set(retained):
+            unresolved.setdefault(output_id, "restoration is incomplete")
+        if unresolved:
+            return fail("output restoration incomplete", outputs=unresolved, retained=retained)
+        return ok(retained=retained)
 
     def tick(self) -> dict[str, Any]:
         with self._lock:
+            if self._stop.is_set():
+                return self.get_status()
             if self.engine is None:
                 self.start()
             assert self.engine is not None
-            status = self.engine.tick().to_dict()
-            status["calibration"] = {k: dict(v) for k, v in self.calibration.items()}
-            self._remember_outputs()
-            return status
+            return self._status_details(self.engine.tick().to_dict())
 
     # ------------------------------------------------------------------
     # notifications
@@ -204,9 +288,7 @@ class FanControlService:
         with self._lock:
             if self.engine is None:
                 return {}
-            status = self.engine.status.to_dict()
-            status["calibration"] = {k: dict(v) for k, v in self.calibration.items()}
-            return status
+            return self._status_details(self.engine.status.to_dict())
 
     def get_config(self) -> dict[str, Any]:
         with self._lock:
@@ -232,14 +314,17 @@ class FanControlService:
             return fail("configuration is not valid", problems=problems)
 
         with self._lock:
+            if self._calibrating():
+                return fail("a calibration is running")
             self.config = new_config
-            if self.engine is not None:
-                self.engine.set_config(new_config)
+            errors = self.engine.set_config(new_config) if self.engine is not None else {}
             if save:
                 try:
                     config_module.save(new_config, self.config_path)
                 except OSError as exc:
-                    return fail(f"configuration applied but not saved: {exc}")
+                    return fail(f"configuration applied but not saved: {exc}", outputs=errors)
+        if errors:
+            return fail("configuration applied with incomplete output restoration", outputs=errors)
         return ok()
 
     def save_config(self) -> dict[str, Any]:
@@ -252,6 +337,8 @@ class FanControlService:
 
     def reload_config(self) -> dict[str, Any]:
         with self._lock:
+            if self._calibrating():
+                return fail("a calibration is running")
             try:
                 new_config = config_module.load(self.config_path)
             except ValueError as exc:
@@ -260,20 +347,32 @@ class FanControlService:
             if problems:
                 return fail("configuration on disk is not valid", problems=problems)
             self.config = new_config
-            if self.engine is not None:
-                self.engine.set_config(new_config)
+            errors = self.engine.set_config(new_config) if self.engine is not None else {}
+        if errors:
+            return fail("configuration reloaded with incomplete output restoration", outputs=errors)
         return ok()
 
     def rescan(self) -> dict[str, Any]:
-        """Re-enumerate the hardware, e.g. after loading a kernel module."""
-
+        """Restore before discarding backend handles, then retry journal recovery."""
         with self._lock:
-            if self.engine is not None:
-                self.engine.shutdown()
-            self.registry.discover()
-            if self.engine is not None:
-                self.engine.registry = self.registry
-        return ok(**self.get_inventory())
+            if self._stop.is_set():
+                return fail("daemon is stopping")
+            if self._calibrating():
+                return fail("a calibration is running")
+            errors = {}
+            if self.engine is None:
+                self.start()
+            else:
+                errors = self.registry.release_all()
+                # Repository backends journal every acquired output. Preserve
+                # any third-party output whose owner cannot be reconstructed.
+                if errors.keys() - self._held.keys():
+                    return self._restoration_result(errors)
+                self.registry.discover()
+                self._recover_outputs()
+            if self._held or errors:
+                return self._restoration_result(errors | self._recovery_errors)
+            return ok(**self.get_inventory())
 
     def set_override(self, control_id: str, percent: float | None) -> dict[str, Any]:
         """Drive a control by hand, or pass ``None`` to give it back to its curve."""
@@ -291,10 +390,23 @@ class FanControlService:
 
         with self._lock:
             self.config.settings.control_enabled = bool(enabled)
+            errors = {}
+            if not enabled:
+                self._cancel_calibration.set()
+                # The calibration worker owns its cleanup, including when
+                # cancelled. Other outputs can be released immediately.
+                paused = self.engine.paused if self.engine is not None else set()
+                calibrating = {
+                    control.output_id for control in self.config.controls if control.id in paused
+                }
+                errors = self.registry.release_all(self.registry.controls.keys() - calibrating)
             try:
                 config_module.save(self.config, self.config_path)
             except OSError as exc:
                 log.warning("could not persist the master switch: %s", exc)
+        if errors:
+            return fail("control disabled with incomplete output restoration",
+                        control_enabled=False, outputs=errors)
         return ok(control_enabled=bool(enabled))
 
     # ------------------------------------------------------------------
@@ -411,14 +523,18 @@ class FanControlService:
         """
 
         with self._lock:
-            running = self._calibration_thread
-            if running is not None and running.is_alive():
+            if self._stop.is_set():
+                return fail("daemon is stopping")
+            if self._read_only:
+                return fail("dry run: hardware writes are disabled")
+            if self._calibrating():
                 return fail("a calibration is already running")
 
             problem = self._calibration_problem(control_id)
             if problem:
                 return fail(problem)
 
+            self._cancel_calibration.clear()
             self.calibration[control_id] = {
                 "control_id": control_id,
                 "state": "running",
@@ -436,7 +552,7 @@ class FanControlService:
                 name=f"calibrate-{control_id}", daemon=True,
             )
             self._calibration_thread = thread
-        thread.start()
+            thread.start()
 
         if wait:
             thread.join(timeout=300)
@@ -456,11 +572,13 @@ class FanControlService:
         """
 
         deadline = time.monotonic() + self.calibration_max_wait
-        time.sleep(self.calibration_settle)
+        if self._cancel_calibration.wait(self.calibration_settle):
+            raise OSError("calibration cancelled")
         previous = fan.read() or 0.0
         agreeing = 0
         while time.monotonic() < deadline:
-            time.sleep(self.calibration_settle)
+            if self._cancel_calibration.wait(self.calibration_settle):
+                raise OSError("calibration cancelled")
             current = fan.read() or 0.0
             if abs(current - previous) <= max(30.0, 0.02 * previous):
                 agreeing += 1
@@ -506,14 +624,20 @@ class FanControlService:
         stop_percent: float | None = None
         start_percent: float | None = None
 
+        def submit(percent: float) -> None:
+            with self._lock:
+                if self._cancel_calibration.is_set():
+                    raise OSError("calibration cancelled")
+                output.set_percent(percent)
+
+        error = None
         try:
-            output.acquire()
             # Start from a known state: at full speed and done accelerating.
-            output.set_percent(100.0)
+            submit(100.0)
             self._settled_rpm(fan)
             # Ramp down: the lowest percentage at which the fan still turns.
             for percent in CALIBRATION_STEPS:
-                output.set_percent(float(percent))
+                submit(float(percent))
                 rpm = self._settled_rpm(fan)
                 samples.append({"percent": float(percent), "rpm": rpm})
                 self.calibration[control_id].update(percent=float(percent), samples=list(samples))
@@ -521,23 +645,34 @@ class FanControlService:
                     stop_percent = float(percent)
                     break
             # Ramp up: the lowest percentage at which it starts from standstill.
-            output.set_percent(0.0)
+            submit(0.0)
             self._settled_rpm(fan)
             for percent in reversed(CALIBRATION_STEPS):
-                output.set_percent(float(percent))
+                submit(float(percent))
                 rpm = self._settled_rpm(fan)
                 self.calibration[control_id].update(percent=float(percent))
                 if rpm > 0:
                     start_percent = float(percent)
                     break
         except OSError as exc:
-            outcome = fail(f"calibration failed: {exc}", control_id=control_id, state="failed")
-            self.calibration[control_id] = outcome
-            return outcome
+            error = str(exc)
+        except Exception as exc:
+            log.exception("calibration of %s failed", control_id)
+            error = str(exc) or type(exc).__name__
         finally:
             with self._lock:
-                if self.engine is not None:
-                    self.engine.resume(control_id)
+                try:
+                    restore_error = self.registry.release_all((output.id,)).get(output.id)
+                    if restore_error:
+                        error = f"{error}; restoration failed: {restore_error}" if error else restore_error
+                finally:
+                    if self.engine is not None:
+                        self.engine.resume(control_id)
+
+        if error:
+            outcome = fail(f"calibration failed: {error}", control_id=control_id, state="failed")
+            self.calibration[control_id] = outcome
+            return outcome
 
         # Keep the measurement on the control, the way an imported FanControl
         # calibration is kept, so the UI can show what this fan actually does.

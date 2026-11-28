@@ -91,23 +91,18 @@ class ControlEngine:
     # ------------------------------------------------------------------
     # configuration
 
-    def set_config(self, config: Config) -> None:
+    def set_config(self, config: Config) -> dict[str, str]:
         """Swap the configuration in, releasing controls that are gone."""
 
         old_outputs = {c.output_id for c in self.config.controls if c.enabled}
         new_outputs = {c.output_id for c in config.controls if c.enabled}
-        for output_id in old_outputs - new_outputs:
-            output = self.registry.controls.get(output_id)
-            if output is not None:
-                try:
-                    output.release()
-                except OSError:
-                    log.exception("failed to release %s", output_id)
+        errors = self.registry.release_all(old_outputs - new_outputs)
 
         self.config = config
         self.evaluator.reconfigure(config)
         alive = {c.id for c in config.controls}
         self.runtime = {k: v for k, v in self.runtime.items() if k in alive}
+        return errors
 
     # ------------------------------------------------------------------
     # manual override
@@ -259,12 +254,11 @@ class ControlEngine:
             return False
 
         if output.acquired:
-            try:
-                output.release()
-            except OSError as exc:
-                entry["error"] = str(exc)
-        rt.with_firmware = True
-        entry["with_firmware"] = True
+            error = self.registry.release_all((output.id,)).get(output.id)
+            if error:
+                entry["error"] = error
+        rt.with_firmware = not output.acquired
+        entry["with_firmware"] = rt.with_firmware
         entry["requested_percent"] = 0.0
         entry["applied_percent"] = entry["hardware_percent"] or 0.0
         return True
@@ -317,12 +311,11 @@ class ControlEngine:
             entry["applied_percent"] = entry["hardware_percent"] or 0.0
             return entry
 
-        if not control.enabled or not self.config.settings.control_enabled:
+        if output.restore_pending or not control.enabled or not self.config.settings.control_enabled:
             if output.acquired:
-                try:
-                    output.release()
-                except OSError as exc:
-                    entry["error"] = str(exc)
+                error = self.registry.release_all((output.id,)).get(output.id)
+                if error:
+                    entry["error"] = error
             entry["requested_percent"] = 0.0
             entry["applied_percent"] = entry["hardware_percent"] or 0.0
             return entry
@@ -433,8 +426,9 @@ class ControlEngine:
 
     # ------------------------------------------------------------------
 
-    def shutdown(self) -> None:
+    def shutdown(self) -> dict[str, str]:
         """Hand every control back to the firmware."""
 
         if self.config.settings.restore_on_exit:
-            self.registry.release_all()
+            return self.registry.release_all()
+        return {}

@@ -25,6 +25,7 @@ def main(workdir: str) -> int:
     env["FANCONTROL_HWMON_ROOT"] = str(hwmon)
     env["FANCONTROL_DISABLE"] = "nvidia"
     env["FANCONTROL_CONFIG"] = str(config)
+    env["FANCONTROL_STATE"] = str(root / "initial-acquired.json")
 
     from fancontrol.hw.simulator import Simulator
 

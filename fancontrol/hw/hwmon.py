@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,9 +31,10 @@ DEFAULT_ROOT = "/sys/class/hwmon"
 #: ``pwmN_enable`` values. 1 is manual on every driver that implements the
 #: interface; 2 and above are the firmware's own automatic modes.
 ENABLE_MANUAL = 1
-ENABLE_AUTOMATIC = 2
 
 PWM_MAX_RAW = 255
+RESTORE_WAIT = 1.0
+RESTORE_POLL = 0.05
 
 
 def hwmon_root() -> Path:
@@ -129,6 +131,7 @@ class HwmonPwmOutput(PwmOutput):
     _saved_enable: int | None = None
     _saved_value: int | None = None
     _acquired: bool = False
+    _saved_identity: list | None = None
 
     @property
     def acquired(self) -> bool:
@@ -144,50 +147,123 @@ class HwmonPwmOutput(PwmOutput):
             return None
         return raw / PWM_MAX_RAW * 100.0
 
+    def _identity(self) -> list:
+        # Bind recovery to this registration, including the resolved path.
+        # A configuration ID alone can collide or refer to a replacement chip.
+        if self.enable_path is None and self.path.with_name(f"{self.path.name}_enable").exists():
+            raise OSError(f"{self.id} now has an enable attribute; rescan required")
+        identity = []
+        paths = (self.path,) if self.enable_path is None else (self.path, self.enable_path)
+        for attribute in paths:
+            path = attribute.resolve(strict=True)
+            info = path.stat()
+            identity.extend((str(path), info.st_dev, info.st_ino))
+        return identity
+
     def saved_state(self) -> dict:
-        return {"enable": self._saved_enable, "value": self._saved_value}
+        return {
+            "enable": self._saved_enable,
+            "value": self._saved_value,
+            "identity": self._saved_identity,
+        }
 
     def adopt(self, state: dict) -> None:
         enable = state.get("enable")
         value = state.get("value")
-        self._saved_enable = int(enable) if isinstance(enable, (int, float)) else None
-        self._saved_value = int(value) if isinstance(value, (int, float)) else None
-        self._acquired = True
+        identity = state.get("identity")
+        if (
+            "enable" not in state or "value" not in state
+            or (enable is not None and (type(enable) is not int or enable < 0))
+            or (enable is None) != (self.enable_path is None)
+            or (value is not None and (type(value) is not int or not 0 <= value <= PWM_MAX_RAW))
+            or (enable in (None, ENABLE_MANUAL) and value is None)
+            or identity != self._identity()
+        ):
+            raise OSError(f"invalid or unmatched hwmon recovery record for {self.id}")
+        self._saved_enable = enable
+        self._saved_value = value
+        self._saved_identity = identity
+        self._acquired = self._restore_pending = True
 
     def acquire(self) -> None:
+        if self._restore_pending:
+            raise OSError(f"{self.id} has an incomplete restoration")
         if self._acquired:
             return
+        self._saved_identity = self._identity()
         self._saved_value = _read_int(self.path)
-        if self.enable_path is not None and self.enable_path.exists():
+        if self._saved_value is not None and not 0 <= self._saved_value <= PWM_MAX_RAW:
+            self._saved_value = None
+        self._saved_enable = None
+        if self.enable_path is not None:
             self._saved_enable = _read_int(self.enable_path)
-            if self._saved_enable != ENABLE_MANUAL:
-                if not _write_int(self.enable_path, ENABLE_MANUAL):
-                    raise OSError(f"cannot switch {self.enable_path} to manual mode")
-        self._acquired = True
+            if self._saved_enable is None or self._saved_enable < 0:
+                raise OSError(f"cannot read original mode from {self.enable_path}")
+        if self._saved_enable in (None, ENABLE_MANUAL) and self._saved_value is None:
+            raise OSError(f"cannot read original duty from {self.path}")
+        self._before_acquire()
+        # Even a failed write may have changed hardware.
+        self._acquired = self._restore_pending = True
+        self._check_identity()
+        if self.enable_path is not None and self._saved_enable != ENABLE_MANUAL:
+            if (not _write_int(self.enable_path, ENABLE_MANUAL)
+                    or _read_int(self.enable_path) != ENABLE_MANUAL):
+                raise OSError(f"cannot verify manual mode on {self.enable_path}")
+        self._restore_pending = False
         log.info("took manual control of %s (was enable=%s)", self.id, self._saved_enable)
 
     def release(self) -> None:
+        self.release_before(time.monotonic() + RESTORE_WAIT)
+
+    def release_before(self, deadline: float) -> None:
         if not self._acquired:
             return
-        if self.enable_path is not None and self.enable_path.exists():
-            # Fall back to the firmware's automatic mode when we never managed
-            # to read the original value.
-            target = self._saved_enable if self._saved_enable is not None else ENABLE_AUTOMATIC
-            if target == ENABLE_MANUAL and self._saved_value is not None:
-                # It was already in manual mode; put the old duty cycle back.
-                _write_int(self.path, self._saved_value)
-            _write_int(self.enable_path, target)
-        elif self._saved_value is not None:
-            _write_int(self.path, self._saved_value)
+        self._restore_pending = True
+        self._check_identity()
+        if self.enable_path is not None:
+            self._restore_value(self.enable_path, self._saved_enable)
+        if self._saved_enable in (None, ENABLE_MANUAL):
+            wait = min(RESTORE_WAIT, max(0.0, deadline - time.monotonic()))
+            self._restore_value(self.path, self._saved_value, wait=wait)
+        self._after_restore()
         self._acquired = False
-        log.info("released %s", self.id)
+        log.info("restored %s to its saved settings", self.id)
+
+    @staticmethod
+    def _restore_value(path: Path, target: int | None, wait: float = 0.0) -> None:
+        current = _read_int(path)
+        if current is None or target is None:
+            raise OSError(f"cannot read or restore {path}")
+        if current == target:
+            return
+        if not _write_int(path, target):
+            raise OSError(f"cannot restore {path} to {target}")
+        deadline = time.monotonic() + wait
+        while True:
+            current = _read_int(path)
+            if current == target:
+                return
+            remaining = deadline - time.monotonic()
+            if current is None or remaining <= 0:
+                raise OSError(f"cannot verify restoration of {path} to {target} (read {current})")
+            time.sleep(min(RESTORE_POLL, remaining))
 
     def set_percent(self, percent: float) -> None:
-        if not self._acquired:
-            self.acquire()
+        self.acquire()
         raw = int(round(max(0.0, min(100.0, percent)) / 100.0 * PWM_MAX_RAW))
+        self._check_identity()
         if not _write_int(self.path, raw):
             raise OSError(f"cannot write {self.path}")
+
+    def _check_identity(self) -> None:
+        try:
+            if self._identity() == self._saved_identity:
+                return
+        except OSError:
+            self._restore_pending = True
+            raise
+        self._restore_pending = True
+        raise OSError(f"{self.id} no longer identifies the acquired output")
 
 
 class HwmonBackend:
@@ -197,7 +273,6 @@ class HwmonBackend:
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = root or hwmon_root()
-        self._outputs: list[HwmonPwmOutput] = []
 
     def discover(self) -> tuple[list[TempSensor], list[FanSensor], list[PwmOutput]]:
         temps: list[TempSensor] = []
@@ -222,7 +297,6 @@ class HwmonBackend:
             fans.extend(self._fans(chip_dir, device))
             pwms.extend(self._pwms(chip_dir, device))
 
-        self._outputs = [p for p in pwms if isinstance(p, HwmonPwmOutput)]
         return temps, fans, pwms
 
     def _temps(self, chip_dir: Path, device: DeviceInfo) -> list[TempSensor]:
@@ -276,11 +350,7 @@ class HwmonBackend:
         return result
 
     def close(self) -> None:
-        for output in self._outputs:
-            try:
-                output.release()
-            except OSError:
-                log.exception("failed to release %s", output.id)
+        pass
 
 
 def _channel_sort_key(path: Path) -> tuple[str, int]:

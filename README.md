@@ -249,6 +249,11 @@ fanctl config -o backup.json     # save the configuration
 
 ---
 
+On shutdown, FanControl verifies the saved settings it can read back.
+Failed restores are logged and remain in the recovery journal for the next
+start or rescan. With `restore_on_exit=false`, healthy outputs keep their last
+command until the next recovery.
+
 ## Importing from FanControl on Windows
 
 ```bash
