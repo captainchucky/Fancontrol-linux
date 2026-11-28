@@ -2,6 +2,9 @@
 
 ## Unreleased (1.2.0)
 
+* Suppress duplicate hwmon PWM writes while checking ownership and watching
+  for persistent readback mismatch. Safety entry submits immediately, and
+  sustained safety commands use a shorter mismatch retry interval.
 * Save fan recovery state before taking control, verify restoration where supported,
   and keep unresolved outputs in the recovery journal.
 

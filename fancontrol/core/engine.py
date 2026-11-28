@@ -98,6 +98,8 @@ class ControlEngine:
         new_outputs = {c.output_id for c in config.controls if c.enabled}
         errors = self.registry.release_all(old_outputs - new_outputs)
 
+        for output in self.registry.controls.values():
+            output.invalidate_command_cache()
         self.config = config
         self.evaluator.reconfigure(config)
         alive = {c.id for c in config.controls}
@@ -331,7 +333,10 @@ class ControlEngine:
         shaped = self._shape(control, output, rt, requested, dt, now)
 
         try:
-            output.set_percent(shaped)
+            if critical or error:
+                output.set_safety_percent(shaped)
+            else:
+                output.set_percent(shaped)
             rt.applied_percent = shaped
             rt.last_error = error
         except OSError as exc:

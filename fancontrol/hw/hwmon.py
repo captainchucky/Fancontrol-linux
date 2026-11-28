@@ -35,6 +35,11 @@ ENABLE_MANUAL = 1
 PWM_MAX_RAW = 255
 RESTORE_WAIT = 1.0
 RESTORE_POLL = 0.05
+# Allow asynchronous hardware transitions before warning and reasserting.
+PWM_MISMATCH_GRACE = 45.0
+# Safety commands report missing or mismatched feedback promptly. A shorter
+# retry interval limits time at an unconfirmed duty without writing every tick.
+SAFETY_PWM_MISMATCH_GRACE = 5.0
 
 
 def hwmon_root() -> Path:
@@ -132,6 +137,10 @@ class HwmonPwmOutput(PwmOutput):
     _saved_value: int | None = None
     _acquired: bool = False
     _saved_identity: list | None = None
+    _commanded_raw: int | None = field(default=None, init=False)
+    _safety_command: bool = field(default=False, init=False)
+    _mismatch_since: float | None = field(default=None, init=False)
+    _restore_retry_at: float | None = field(default=None, init=False)
 
     @property
     def acquired(self) -> bool:
@@ -180,6 +189,8 @@ class HwmonPwmOutput(PwmOutput):
             or identity != self._identity()
         ):
             raise OSError(f"invalid or unmatched hwmon recovery record for {self.id}")
+        self.invalidate_command_cache()
+        self._restore_retry_at = None
         self._saved_enable = enable
         self._saved_value = value
         self._saved_identity = identity
@@ -190,6 +201,8 @@ class HwmonPwmOutput(PwmOutput):
             raise OSError(f"{self.id} has an incomplete restoration")
         if self._acquired:
             return
+        self.invalidate_command_cache()
+        self._restore_retry_at = None
         self._saved_identity = self._identity()
         self._saved_value = _read_int(self.path)
         if self._saved_value is not None and not 0 <= self._saved_value <= PWM_MAX_RAW:
@@ -216,6 +229,7 @@ class HwmonPwmOutput(PwmOutput):
         self.release_before(time.monotonic() + RESTORE_WAIT)
 
     def release_before(self, deadline: float) -> None:
+        self.invalidate_command_cache()
         if not self._acquired:
             return
         self._restore_pending = True
@@ -225,19 +239,27 @@ class HwmonPwmOutput(PwmOutput):
         if self._saved_enable in (None, ENABLE_MANUAL):
             wait = min(RESTORE_WAIT, max(0.0, deadline - time.monotonic()))
             self._restore_value(self.path, self._saved_value, wait=wait)
+        self._restore_retry_at = None
         self._after_restore()
         self._acquired = False
         log.info("restored %s to its saved settings", self.id)
 
-    @staticmethod
-    def _restore_value(path: Path, target: int | None, wait: float = 0.0) -> None:
+    def _restore_value(self, path: Path, target: int | None, wait: float = 0.0) -> None:
         current = _read_int(path)
         if current is None or target is None:
             raise OSError(f"cannot read or restore {path}")
         if current == target:
             return
-        if not _write_int(path, target):
-            raise OSError(f"cannot restore {path} to {target}")
+
+        is_pwm = path == self.path
+        if self._restore_retry_at is None or not is_pwm or time.monotonic() >= self._restore_retry_at:
+            # A mode change can invalidate a previous PWM restoration command.
+            self._restore_retry_at = None
+            if not _write_int(path, target):
+                raise OSError(f"cannot restore {path} to {target}")
+            if is_pwm:
+                self._restore_retry_at = time.monotonic() + PWM_MISMATCH_GRACE
+
         deadline = time.monotonic() + wait
         while True:
             current = _read_int(path)
@@ -248,20 +270,69 @@ class HwmonPwmOutput(PwmOutput):
                 raise OSError(f"cannot verify restoration of {path} to {target} (read {current})")
             time.sleep(min(RESTORE_POLL, remaining))
 
+    def invalidate_command_cache(self) -> None:
+        self._commanded_raw = None
+        self._safety_command = False
+        self._mismatch_since = None
+
+    def set_safety_percent(self, percent: float) -> None:
+        self._set_percent(percent, safety=True)
+
     def set_percent(self, percent: float) -> None:
+        self._set_percent(percent, safety=False)
+
+    def _set_percent(self, percent: float, *, safety: bool) -> None:
         self.acquire()
         raw = int(round(max(0.0, min(100.0, percent)) / 100.0 * PWM_MAX_RAW))
         self._check_identity()
+        if self.enable_path is not None and _read_int(self.enable_path) != ENABLE_MANUAL:
+            self.invalidate_command_cache()
+            self._restore_pending = True
+            raise OSError(f"cannot verify continued manual mode on {self.enable_path}")
+
+        if not safety and self._safety_command:
+            # Keep the accepted duty on exit, but start a new normal feedback
+            # interval. A subsequent safety entry must submit again.
+            self._safety_command = False
+            self._mismatch_since = None
+
+        mismatch_since = None
+        if raw == self._commanded_raw and safety == self._safety_command:
+            current = _read_int(self.path)
+            if current == raw:
+                self._mismatch_since = None
+                return
+            now = time.monotonic()
+            if self._mismatch_since is None:
+                self._mismatch_since = now
+                if safety:
+                    log.warning("%s: safety PWM command %d has unconfirmed readback %s",
+                                self.id, raw, current)
+            grace = SAFETY_PWM_MISMATCH_GRACE if safety else PWM_MISMATCH_GRACE
+            if now - self._mismatch_since < grace:
+                return
+            log.warning("%s: PWM readback %s still differs from command %d; resubmitting",
+                        self.id, current, raw)
+            mismatch_since = now
+
+        self.invalidate_command_cache()
         if not _write_int(self.path, raw):
             raise OSError(f"cannot write {self.path}")
+        self._commanded_raw = raw
+        self._safety_command = safety
+        self._mismatch_since = mismatch_since
 
     def _check_identity(self) -> None:
         try:
             if self._identity() == self._saved_identity:
                 return
         except OSError:
+            self.invalidate_command_cache()
+            self._restore_retry_at = None
             self._restore_pending = True
             raise
+        self.invalidate_command_cache()
+        self._restore_retry_at = None
         self._restore_pending = True
         raise OSError(f"{self.id} no longer identifies the acquired output")
 

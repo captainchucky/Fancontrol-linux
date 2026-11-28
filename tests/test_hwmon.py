@@ -257,3 +257,188 @@ def test_nvidia_unsupported_policy_readback_logs_unverified_acceptance(registry,
     assert caplog.text.count("accepted the speed command without policy readback") == 1
     assert output.acquired and not output.restore_pending
     assert nvml.set_fan_percent.call_count == 2
+
+
+def test_hwmon_deduplicates_successful_raw_targets_and_retries_failures(registry, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    output = next(iter(registry.controls.values()))
+    writes = []
+    real_write = hwmon._write_int
+
+    def write(path, raw):
+        if path == output.path:
+            writes.append(raw)
+            if writes == [102, 153]:
+                return False
+        return real_write(path, raw)
+
+    monkeypatch.setattr(hwmon, "_write_int", write)
+    output.set_percent(40)
+    output.set_percent(40)
+    output.set_percent(40.01)
+    with pytest.raises(OSError, match="cannot write"):
+        output.set_percent(60)
+    output.set_percent(60)
+    output.set_percent(60)
+    assert writes == [102, 153, 153]
+
+    output.release()
+    output.set_percent(60)
+    assert writes == [102, 153, 153, 153]
+
+
+def test_hwmon_does_not_deduplicate_after_manual_mode_is_lost(registry):
+    output = next(iter(registry.controls.values()))
+    output.set_percent(40)
+    output.enable_path.write_text("2")
+    output.path.write_text("140")
+
+    with pytest.raises(OSError, match="continued manual mode"):
+        output.set_percent(40)
+    assert output.restore_pending
+    assert output.path.read_text() == "140"
+    output.release()
+    output.set_percent(40)
+    assert output.path.read_text().strip() == "102"
+
+
+def test_hwmon_allows_a_ramp_and_reports_and_retries_persistent_mismatch(registry, monkeypatch, caplog):
+    from fancontrol.hw import hwmon
+
+    output = next(iter(registry.controls.values()))
+    now = 0.0
+    monkeypatch.setattr(hwmon.time, "monotonic", lambda: now)
+    writes = []
+    real_write = hwmon._write_int
+
+    def write(path, raw):
+        if path == output.path:
+            writes.append(raw)
+            return True
+        return real_write(path, raw)
+
+    monkeypatch.setattr(hwmon, "_write_int", write)
+    output.set_percent(80)
+    for now, raw in [(1, 137), (10, 150), (30, 184), (40, 204)]:
+        output.path.write_text(str(raw))
+        output.set_percent(80)
+    assert writes == [204]
+    assert "resubmitting" not in caplog.text
+
+    output.path.write_text("170")
+    now = 41
+    output.set_percent(80)
+    now += hwmon.PWM_MISMATCH_GRACE - 1
+    output.set_percent(80)
+    assert writes == [204]
+    now += 1
+    output.set_percent(80)
+    output.set_percent(80)
+    assert writes == [204, 204]
+    assert "readback 170 still differs from command 204" in caplog.text
+
+
+def test_nvidia_repeated_commands_still_reach_nvml(registry):
+    from unittest.mock import Mock
+
+    from fancontrol.hw.nvidia import NvidiaPwmOutput
+    from fancontrol.hw.nvml import NvmlError
+
+    nvml = Mock()
+    nvml.fan_control_policy.side_effect = NvmlError(3, "get_policy")
+    output = NvidiaPwmOutput(id="nvidia:GPU-example:pwm0", name="GPU fan",
+                             device=next(iter(registry.controls.values())).device, nvml=nvml)
+    output.set_percent(55)
+    output.set_percent(55)
+    assert nvml.set_fan_percent.call_count == 2
+
+
+def test_safety_target_changes_and_failed_commands_remain_immediately_retryable(registry, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    output = next(iter(registry.controls.values()))
+    p_writes = []
+    real_write = hwmon._write_int
+
+    def write(path, raw):
+        if path == output.path:
+            p_writes.append(raw)
+            if len(p_writes) in (2, 4):
+                return False
+        return real_write(path, raw)
+
+    monkeypatch.setattr(hwmon, "_write_int", write)
+    output.set_percent(40)
+    with pytest.raises(OSError, match="cannot write"):
+        output.set_safety_percent(40)
+    output.set_safety_percent(40)
+    output.set_safety_percent(40.01)
+    with pytest.raises(OSError, match="cannot write"):
+        output.set_safety_percent(60)
+    output.set_safety_percent(60)
+    output.set_safety_percent(60)
+    assert p_writes == [102, 102, 102, 153, 153]
+
+
+@pytest.mark.parametrize("mode", ["2", "unreadable"])
+def test_sustained_safety_detects_ownership_loss(registry, mode):
+    output = next(iter(registry.controls.values()))
+    output.set_safety_percent(80)
+    output.enable_path.write_text(mode)
+    output.path.write_text("142")
+
+    with pytest.raises(OSError, match="continued manual mode"):
+        output.set_safety_percent(80)
+    assert output.restore_pending
+    assert output.path.read_text() == "142"
+
+
+@pytest.mark.parametrize("feedback", [170, None])
+def test_safety_reports_unconfirmed_feedback_and_reasserts_on_short_interval(
+    registry, monkeypatch, caplog, feedback
+):
+    from fancontrol.hw import hwmon
+
+    output = next(iter(registry.controls.values()))
+    now = 0.0
+    monkeypatch.setattr(hwmon.time, "monotonic", lambda: now)
+    real_read = hwmon._read_int
+    real_write = hwmon._write_int
+    writes = []
+
+    def read(path):
+        return feedback if path == output.path else real_read(path)
+
+    def write(path, raw):
+        if path == output.path:
+            writes.append(raw)
+            return True
+        return real_write(path, raw)
+
+    monkeypatch.setattr(hwmon, "_read_int", read)
+    monkeypatch.setattr(hwmon, "_write_int", write)
+    output.set_safety_percent(80)
+    now = 1
+    output.set_safety_percent(80)
+    assert "unconfirmed readback" in caplog.text
+    now += hwmon.SAFETY_PWM_MISMATCH_GRACE - 1
+    output.set_safety_percent(80)
+    assert writes == [204]
+
+    now += 1
+    output.set_safety_percent(80)
+    output.set_safety_percent(80)
+    assert writes == [204, 204]
+    now += hwmon.SAFETY_PWM_MISMATCH_GRACE
+    output.set_safety_percent(80)
+    assert writes == [204, 204, 204]
+    assert caplog.text.count("resubmitting") == 2
+
+    # Exiting with the same raw target discards the short safety timer.
+    output.set_percent(80)
+    now += hwmon.SAFETY_PWM_MISMATCH_GRACE
+    output.set_percent(80)
+    assert writes == [204, 204, 204]
+    output.set_safety_percent(80)
+    assert writes == [204, 204, 204, 204]

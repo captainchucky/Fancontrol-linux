@@ -131,6 +131,13 @@ class PwmOutput:
         """Write a duty cycle. Takes manual control if it does not have it."""
         raise NotImplementedError
 
+    def invalidate_command_cache(self) -> None:
+        """Forget a prior command when policy or ownership changes."""
+
+    def set_safety_percent(self, percent: float) -> None:
+        """Apply a critical-temperature or failsafe target."""
+        self.set_percent(percent)
+
     def acquire(self) -> None:
         """Remember the firmware's settings and switch to manual control."""
         raise NotImplementedError

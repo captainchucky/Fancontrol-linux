@@ -88,6 +88,32 @@ One `ControlEngine.tick()`:
    * limit how fast the value may change, unless we are mid spin-up.
 5. Write it, then check whether the tachometer agrees that the fan is moving.
 
+### PWM command submission
+
+Hwmon remembers the last successfully submitted raw PWM. Requests that round to
+that same value can reuse the command while the output identity and any manual
+mode attribute still match. Acquisition, release, configuration changes and
+write failures clear the command cache. Rediscovery creates a fresh output.
+Entering critical-temperature or curve-failsafe control submits immediately,
+even at the previously accepted raw duty. Sustained safety control reuses
+unchanged successful commands. A new raw target or failed write is eligible
+for immediate submission. Leaving safety control clears the safety interval
+and retains the accepted duty for normal control. NVIDIA continues to submit
+each command.
+
+The status fields retain their meanings. Requested duty comes from the
+control policy, applied duty is the shaped percentage accepted by the backend,
+and hardware duty is sampled separately. When a duplicate command still has
+different or unavailable readback after 45 seconds of observed mismatch,
+hwmon logs it and reasserts the normal target. For safety commands, hwmon
+warns on the first observed mismatch and retries after five seconds of
+continued mismatch. These intervals use monotonic time and are evaluated
+on duplicate requests. Matching readback clears the interval and an accepted
+retry starts a new interval. The shorter safety interval prioritizes prompt
+reassertion when feedback is unconfirmed while avoiding a write every tick.
+It can reassert during a normal slow hardware ramp. Adaptive settling and
+safety shaping are separate work.
+
 ### What happens when things go wrong
 
 | Situation | What the daemon does |
@@ -112,7 +138,11 @@ For hwmon, acquisition verifies manual mode and restoration verifies the saved
 mode. When the original mode was manual or no enable attribute exists,
 restoration also waits briefly for the original raw PWM. Slow hardware can
 exceed the one-second wait per output. Shutdown limits the total software
-polling budget to six seconds. Driver calls can block independently. NVIDIA
+polling budget to six seconds. When a restoration PWM write is accepted,
+subsequent attempts in the same process continue verifying it and defer
+resubmission for up to 45 seconds. The journal remains until matching readback
+and successful record removal. Failed writes remain immediately retryable.
+Driver calls can block independently. NVIDIA
 uses policy and manual target readback when the driver exposes it. Older drivers
 without policy readback retain NVML's default-fan restoration behavior.
 

@@ -808,3 +808,93 @@ def test_rescan_reports_failed_release_even_when_replay_recovers_it(service, mon
     assert output.enable_path.read_text().strip() == "2"
     assert not service._state_path.exists()
     assert service.rescan()["ok"]
+
+
+@pytest.mark.parametrize("critical", [False, True])
+def test_reload_and_rescan_resubmit_same_target_and_preserve_original_journal(service, monkeypatch, critical):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    if critical:
+        used = {sensor_id for curve in service.config.curves for sensor_id in curve.sensor_ids()}
+        sensor = service.registry.temps[next(iter(used))]
+        sensor.path.write_text("120000")
+    settings = service.get_config()
+    service.config_path.write_text(json.dumps(settings))
+    writes = []
+    real_write = hwmon._write_int
+
+    def write(path, raw):
+        if path == output.path:
+            writes.append(raw)
+        return real_write(path, raw)
+
+    monkeypatch.setattr(hwmon, "_write_int", write)
+    assert service.tick()["critical"] is critical
+    journal = service._state_path.read_bytes()
+    service.tick()
+    assert len(writes) == 1
+    assert service.reload_config()["ok"]
+    service.tick()
+    assert writes == [writes[0]] * 2
+    assert service._state_path.read_bytes() == journal
+
+    assert service.rescan()["ok"]
+    replacement = service.registry.controls[output.id]
+    assert replacement is not output
+    service.tick()
+    assert writes == [writes[0]] * 3
+    assert service.shutdown()["ok"]
+    assert not service._state_path.exists()
+
+
+def test_replacement_cannot_use_cached_command_and_rescan_retains_record(service):
+    (output,) = _enable_outputs(service)
+    output.set_percent(40)
+    output.path.rename(output.path.with_suffix(".old"))
+    output.path.write_text("154")
+
+    with pytest.raises(OSError, match="no longer identifies"):
+        output.set_percent(40)
+    assert output.restore_pending
+    assert not service.rescan()["ok"]
+    assert output.path.read_text() == "154"
+    assert output.id in json.loads(service._state_path.read_text())
+
+
+@pytest.mark.parametrize("first_write_fails", [True, False])
+def test_manual_restoration_waits_without_losing_journal(service, monkeypatch, first_write_fails):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    output.enable_path.write_text("1")
+    output.path.write_text("90")
+    output.set_percent(60)
+    now = 0.0
+    monkeypatch.setattr(hwmon.time, "monotonic", lambda: now)
+    writes = []
+
+    def delayed_write(path, raw):
+        assert path == output.path
+        writes.append(raw)
+        return not first_write_fails or len(writes) > 1
+
+    monkeypatch.setattr(hwmon, "_write_int", delayed_write)
+    record = service._state_path.read_bytes()
+    with pytest.raises(OSError):
+        output.release_before(now)
+    with pytest.raises(OSError, match="cannot verify"):
+        output.release_before(now)
+    assert writes == [90] * (2 if first_write_fails else 1)
+    assert service._state_path.read_bytes() == record
+    assert output.restore_pending
+
+    now += hwmon.PWM_MISMATCH_GRACE
+    with pytest.raises(OSError, match="cannot verify"):
+        output.release_before(now)
+    assert len(writes) == (3 if first_write_fails else 2)
+
+    output.path.write_text("90")
+    output.release_before(now)
+    assert not output.acquired
+    assert not service._state_path.exists()

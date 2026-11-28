@@ -313,3 +313,41 @@ def test_a_critical_temperature_takes_the_fan_back(registry):
     status = ControlEngine(registry, config).tick()
     assert status.critical is True
     assert status.controls["control"]["with_firmware"] is False
+
+
+@pytest.mark.parametrize("temperature", ["95000", "-273000"])
+def test_safety_entry_and_reentry_submit_same_raw_target_once(registry, monkeypatch, temperature):
+    from fancontrol.hw import hwmon
+
+    config, output_id, sensor_id = build(registry, max_percent=50)
+    engine = ControlEngine(registry, config)
+    output = registry.controls[output_id]
+    writes = []
+    real_write = hwmon._write_int
+
+    def write(path, raw):
+        if path == output.path:
+            writes.append(raw)
+        return real_write(path, raw)
+
+    monkeypatch.setattr(hwmon, "_write_int", write)
+    sensor = registry.temps[sensor_id]
+    sensor.path.write_text("60000")
+    engine.tick()
+    engine.tick()
+    assert writes == [128]
+    sensor.path.write_text(temperature)
+    entry = engine.tick().controls["control"]
+    assert entry["requested_percent"] == 100
+    assert entry["applied_percent"] == 50
+    assert entry["hardware_percent"] == pytest.approx(128 / 255 * 100)
+    engine.tick()
+    assert writes == [128, 128]
+
+    sensor.path.write_text("60000")
+    engine.tick()
+    assert writes == [128, 128]
+    sensor.path.write_text(temperature)
+    engine.tick()
+    engine.tick()
+    assert writes == [128, 128, 128]
