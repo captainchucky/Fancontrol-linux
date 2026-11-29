@@ -30,6 +30,7 @@ class Lease:
     sleep_offset: float = 0
     fault: str = ""
     degraded: str = ""
+    decision: str = "idle"
 
 
 class Watchdogs:
@@ -55,6 +56,7 @@ class Watchdogs:
             output.clock = self.clock
             output.watchdog_check = lambda key=key: self.check(key)
             output.watchdog_fault = lambda reason, key=key: self.fault(key, reason)
+            output.watchdog_owns_fallback = lambda lease=lease: bool(lease.duration or lease.fault)
         for lease in self.devices.values():
             lease.outputs.sort(key=lambda output: output.id)
         for key in self.devices.keys() & self.journal().keys():
@@ -64,6 +66,7 @@ class Watchdogs:
         lease = self.devices[key]
         if not lease.fault:
             lease.fault = reason
+            lease.decision = "fault latched"
             for output in lease.outputs:
                 output.invalidate_command_cache()
             log.error("%s: %s; protected outputs require explicit recovery", key, reason)
@@ -175,6 +178,7 @@ class Watchdogs:
             lease.duration = seconds
             lease.deadline = start + seconds
             self.check(key)
+            lease.decision = "armed"
         except Exception as exc:
             self.fault(key, f"arming failed: {exc}")
             if isinstance(exc, OSError):
@@ -185,6 +189,7 @@ class Watchdogs:
         for lease in self.devices.values():
             if lease.duration and not lease.fault:
                 lease.degraded = "control iteration failed; renewal withheld"
+                lease.decision = "withheld"
 
     def feedback_observations(self) -> dict[str, int]:
         return {output.id: output.feedback_observations for lease in self.devices.values()
@@ -192,7 +197,7 @@ class Watchdogs:
 
     def finish_tick(
         self, controls, started: float, interval: float, required_tachs: set[str],
-        prior_observations: dict[str, int], *, critical: bool
+        prior_observations: dict[str, int],
     ) -> None:
         self.preflight()
         for key, lease in self.devices.items():
@@ -209,6 +214,9 @@ class Watchdogs:
                 device_ids = {output.id for output in lease.outputs}
                 entries = [e for e in controls.values() if e["output_id"] in device_ids]
                 active = [e for e in entries if e["output_id"] in held_ids]
+                latched = next((e["safety_fault"] for e in active if e.get("safety_fault")), "")
+                if latched:
+                    raise OSError(f"emergency control failed: {latched}")
                 feedback_errors = []
                 for output in held:
                     health = output.control_health()
@@ -226,13 +234,18 @@ class Watchdogs:
                         or any(not e.get("command_accepted") or e["stalled"]
                                or not e["health"].get("healthy", False)
                                or (e["id"] in required_tachs and e["rpm"] is None)
-                               or ((critical or e["error"]) and (e["applied_percent"] <= 0
-                                   or e["applied_percent"] < e["requested_percent"]))
+                               or (e["safety"]["state"] in ("critical", "failsafe")
+                                   and not e["safety"]["accepted"])
+                               or (e["safety"]["state"] not in ("critical", "failsafe")
+                                   and e["temperature_valid_until_monotonic"] is not None
+                                   and self.clock() >= e["temperature_valid_until_monotonic"])
                                for e in active)):
                     lease.degraded = (feedback_errors[0] if feedback_errors else
                                       "waiting for a healthy control iteration; renewal withheld")
+                    lease.decision = "withheld"
                     continue
                 lease.degraded = ""
+                lease.decision = "not due"
                 if self.clock() >= lease.deadline - lease.duration / 2:
                     start = self.clock()
                     lease.interface.write(lease.duration, expected=lease.duration)
@@ -240,6 +253,7 @@ class Watchdogs:
                         raise OSError("renewal returned after the previous deadline")
                     lease.deadline = start + lease.duration
                     self.check(key)
+                    lease.decision = "renewed"
             except Exception as exc:
                 self.fault(key, f"lease health or renewal failure: {exc}")
 
@@ -262,6 +276,7 @@ class Watchdogs:
                     remaining = {k: v for k, v in self.journal().items() if k != key}
                     self.save(remaining)
                     lease.duration = 0
+                    lease.decision = "idle"
                 except Exception as exc:
                     self.fault(key, str(exc) or type(exc).__name__)
                     errors[key] = lease.fault
@@ -301,6 +316,7 @@ class Watchdogs:
         for output in lease.outputs:
             output.finish_watchdog_recovery()
         lease.fault = lease.degraded = ""
+        lease.decision = "idle"
         lease.duration = 0
 
     def status(self) -> dict:
@@ -313,6 +329,7 @@ class Watchdogs:
             owned = bool(lease.duration and not lease.fault and configured == lease.duration)
             status[key] = {"configured_seconds": configured, "owned": owned,
                            "fault": lease.fault, "degraded": lease.degraded,
+                           "decision": lease.decision,
                            "external_or_unknown": bool(configured and not owned),
                            "outputs": [o.id for o in lease.outputs]}
         for key in self.journal():

@@ -237,6 +237,7 @@ class SettlingTracker:
             state = "pending"
         return {
             "state": state,
+            "faulted": bool(reason),
             "reason": reason or ("waiting for PWM feedback" if self.target is not None and not available else ""),
             "healthy": self.target is not None and not reason and self.feedback_at is not None,
             "commanded_percent": self.target * 100 / 255 if self.target is not None else None,

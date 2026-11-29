@@ -79,7 +79,7 @@ One `ControlEngine.tick()`:
    It is taken back at the threshold and handed over again only a few degrees
    below it, and always taken back if the sensor cannot be read or anything is
    critical.
-4. For each remaining control, shape the curve's number into the value
+4. Apply emergency cooling policy when required. On ordinary ticks shape the curve's number into the value
    actually written:
    * add the offset, apply the floor (stop the fan only if that was asked for),
      clamp to the maximum;
@@ -165,7 +165,7 @@ behavior. The model does not prove cooling or replace calibration.
 |---|---|
 | A curve's sensor cannot be read | That control goes to `failsafe_percent` (100% by default) and the reason is reported |
 | A sensor reads something implausible (below −50 °C or above 200 °C) | Treated as unreadable, as above |
-| Any sensor a curve uses is above `critical_temperature` | Every managed fan goes to 100% |
+| A temperature dependency of an enabled control reaches `critical_temperature` | Enabled, available controls request emergency cooling within explicit and backend limits |
 | A control's output has disappeared | Reported; nothing is written |
 | A fan reads 0 rpm while being driven | Flagged as stalled after five ticks |
 | The daemon is stopped | Held outputs are restored to their saved settings when `restore_on_exit` is enabled |
@@ -219,6 +219,93 @@ records remain available for recovery at the next startup.
 The failsafe is deliberately *high*. A fan running faster than it needs to is
 noisy; a fan that stopped because a sensor went away is a dead chip.
 
+## Emergency cooling
+
+Critical cooling applies to enabled controls. Its temperature scope is the
+dependencies of enabled controls, including referenced curves and temperature
+sensors used for firmware delegation. Disabled and unconfigured outputs are
+untouched. Failure of a dependency, curve evaluation or firmware gate sensor
+triggers failsafe only on the affected control. A manual override cannot hide
+a temperature failure. The daemon rejects duplicate enabled controls aimed
+at one output and leaves a disabled alias unable to release the active owner.
+
+The existing critical threshold and failsafe setting still supply the desired
+targets. On emergency entry FanControl bypasses normal max/min, offset,
+stop, kick, and slew shaping. A zero failsafe value requests full cooling
+within safety limits. The accepted duty and entry readback are a floor when
+they are higher than the failsafe request, subject to the genuine range.
+If a cap was used to protect a pump or another restricted output, encode it
+with explicit `safety_min_percent` and `safety_max_percent` on that control.
+These are hard limits in both normal and safety operation. Values are
+quantized inward to the backend range. NVML min/max queries narrow safety
+commands where the driver supports them. Hwmon has no generic physical
+pump rating, and a channel name or calibration is insufficient to infer it.
+
+Temperature evidence is rejected when missing, invalid or more than
+`temperature_timeout_seconds` old (default 3). Drivers without an age
+interface are timestamped when the read starts. Repeated numerically
+identical values cannot prove a cached driver reading is stale.
+Critical triggers must stay below the threshold less `emergency_hysteresis`
+(default 3 °C) for `emergency_recovery_seconds` (default 5 s). Losing a
+triggering sensor holds critical demand. Failsafe also needs uninterrupted
+valid input through the dwell. Dwell advances with fresh sample timestamps.
+Missing or invalid input, a sampling gap above the smaller of the sensor
+timeout and 1.5 control intervals, or detected suspend interrupts the dwell.
+Reload and rescan reset the recovery evidence without clearing the trigger. After clearance, ordinary shaping comes
+back with a downward limit of `emergency_step_down` (default 10 percentage
+points each second), or a slower configured normal step down. Each tick
+credits at most one second. Normal handoff waits until recovery completes.
+
+The first safety submission is immediate. Sustained commands retain WP2
+deduplication while feedback remains acceptable. A genuinely different
+emergency target gets a bounded settling episode on entry when preceding
+feedback was healthy. An existing failed episode is retained. Watchdogs
+check whether the constrained safety command was accepted and whether its
+hardware response remains healthy. An explicitly limited target can renew
+while progressing. A rejected target or unhealthy feedback withholds
+renewal. Three consecutive failed submissions, exhausted corrective
+retries, unresolved ownership, or sustained zero RPM after PWM convergence
+latch a fault. Emergency RPM checks allow three seconds after convergence
+plus the existing consecutive-sample debounce.
+
+A protected device latches and leaves restoration to its kernel watchdog.
+For an unprotected output the service persists a same-boot safety intent,
+including device identity, before the first emergency write. It promotes the
+intent to a fault with its reason before fallback. If that update fails, the
+previous intent still prevents reacquisition. If the initial intent cannot
+be saved, emergency mutation is blocked. A clean return to settled ordinary
+control retires a live intent. Restart with any unresolved intent or fault
+blocks acquisition and preserves linked recovery records. Startup performs
+no automatic hardware writes for those records.
+
+A running unprotected controller can attempt one verified handback if the
+original mode was known automatic. Verified firmware mode alone does not
+establish adequate cooling. If the original mode or handback is uncertain,
+keep the record and use supervised hardware recovery. After ensuring cooling
+is safe, use the stopped daemon's `--acknowledge-safety OUTPUT` with the same
+journal and a saved configuration with control disabled. It verifies the
+same boot and device registration, current automatic mode/policy, linked WP1
+records and absence of an unresolved or foreign watchdog lease. The command
+only updates the selected journal entries. A disappeared/replaced device,
+unknown original policy or unavailable verification requires operator review.
+Resolve any separate WP3 marker first. Data loss, reboot on a volatile
+journal, and failures before the first intent reaches disk have no durable
+fault guarantee.
+
+Use `fancontrold --audit-safety --config CONFIG` to report the ordinary limits
+that may be bypassed, the explicit safety limits and known backend limits.
+It discovers hardware for read-only limit queries and leaves configuration
+and recovery state untouched. Unavailable physical limits require
+independent verification before deployment. No limits are inferred from
+names, RPM, or calibration, and the audit makes no migration.
+
+Protected calibration remains disabled. An emergency cancels an unprotected
+calibration worker. The control stays paused until the worker finishes
+handback under the service lock, so the engine cannot acquire while that
+worker can still submit. A blocked driver or tachometer call can delay
+cancellation. Use `--disable-calibration` during all initial acceptance
+runs to refuse calibration for that invocation.
+
 ## Optional kernel watchdog
 
 Set `settings.watchdog_seconds` to opt in. The default `0` leaves kernel
@@ -258,9 +345,10 @@ policy. Renewal checks the current backend health again and requires a
 new PWM observation from this iteration, even for an unchanged command. It
 also requires readable tachometers where assigned and no detected stall. A progressing transition can renew. Persistent divergence or missing
 feedback blocks renewals and can lead to the existing watchdog latch. Critical temperature or a temperature
-evaluation error permits renewal only if the nonzero safety target was
-accepted at its requested duty. A capped or slewing safety command may
-withhold renewal. The absence of
+evaluation error permits renewal only if the positive bounded safety
+target was accepted and the settling checks remain healthy. Software
+restriction by ordinary shaping is bypassed. Explicit limits and backend
+constraints remain in force. The absence of
 feedback or successful writes does not start an independent heartbeat.
 
 Expiry, lost or ambiguous ownership, renewal failure, or detected

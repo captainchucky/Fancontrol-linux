@@ -21,6 +21,7 @@ from enum import Enum
 from typing import Any, Iterable
 
 from .settling import SettlingPolicy
+from .safety import validate_safety
 
 
 def new_id(prefix: str) -> str:
@@ -291,6 +292,8 @@ class Control:
     #: Output clamping and shaping.
     min_percent: float = 0.0
     max_percent: float = 100.0
+    safety_min_percent: float | None = None
+    safety_max_percent: float | None = None
     offset_percent: float = 0.0
     #: Allow the fan to stop completely.
     allow_stop: bool = False
@@ -344,6 +347,10 @@ class Settings:
     critical_temperature: float = 90.0
     #: Percentage used when a sensor a curve depends on is unavailable.
     failsafe_percent: float = 100.0
+    emergency_hysteresis: float = 3.0
+    emergency_recovery_seconds: float = 5.0
+    emergency_step_down: float = 10.0
+    temperature_timeout_seconds: float = 3.0
     #: Restore the firmware's automatic fan control when the daemon exits.
     restore_on_exit: bool = True
     #: Master switch; when false the daemon keeps reading sensors but does not
@@ -425,7 +432,7 @@ def validate(config: Config) -> list[str]:
     single place that knows what "broken" means.
     """
 
-    problems: list[str] = []
+    problems = validate_safety(config)
     seconds = config.settings.watchdog_seconds
     if type(seconds) is not int or (seconds != 0 and not 10 <= seconds <= 300):
         problems.append("watchdog_seconds must be 0 (disabled) or an integer from 10 to 300")

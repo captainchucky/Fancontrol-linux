@@ -822,7 +822,10 @@ def test_reload_and_rescan_resubmit_same_target_and_preserve_original_journal(se
 
     (output,) = _enable_outputs(service)
     if critical:
-        used = {sensor_id for curve in service.config.curves for sensor_id in curve.sensor_ids()}
+        from fancontrol.core.safety import temperature_dependencies
+
+        control = next(c for c in service.config.controls if c.output_id == output.id)
+        used = temperature_dependencies(service.config)[control.id]
         sensor = service.registry.temps[next(iter(used))]
         sensor.path.write_text("120000")
     settings = service.get_config()
@@ -851,7 +854,10 @@ def test_reload_and_rescan_resubmit_same_target_and_preserve_original_journal(se
     service.tick()
     assert writes == [writes[0]] * 3
     assert service.shutdown()["ok"]
-    assert not service._state_path.exists()
+    if critical:
+        assert set(json.loads(service._state_path.read_text())) == {"safety:" + output.id}
+    else:
+        assert not service._state_path.exists()
 
 
 def test_replacement_cannot_use_cached_command_and_rescan_retains_record(service):

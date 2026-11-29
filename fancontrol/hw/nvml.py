@@ -185,6 +185,12 @@ class Nvml:
         self._check(self._fn("nvmlDeviceGetNumFans")(handle, byref(value)), "nvmlDeviceGetNumFans")
         return int(value.value)
 
+    def fan_speed_bounds(self, handle: c_void_p) -> tuple[int, int]:
+        low, high = c_uint(), c_uint()
+        name = "nvmlDeviceGetMinMaxFanSpeed"
+        self._check(self._fn(name)(handle, byref(low), byref(high)), name)
+        return low.value, high.value
+
     def fan_percent(self, handle: c_void_p, fan: int) -> float:
         value = c_uint()
         self._check(

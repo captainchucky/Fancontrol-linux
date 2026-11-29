@@ -155,9 +155,34 @@ class HwmonWatchdog:
 
 @dataclass
 class HwmonPwmOutput(PwmOutput):
+    safety_pwm_steps = PWM_MAX_RAW
+
+    def safety_identity(self) -> dict:
+        return {"backend": "hwmon", "registration": self._identity()}
+
+    def verify_safety_firmware(self, saved: dict | None) -> None:
+        mode = _read_int(self.enable_path) if self.enable_path is not None else None
+        if mode is None or mode < 2:
+            raise OSError("automatic hwmon mode could not be verified")
+        if saved is not None:
+            value = saved.get("value")
+            if (type(saved.get("enable")) is not int or saved["enable"] != mode
+                    or "value" not in saved or (value is not None and
+                        (type(value) is not int or not 0 <= value <= PWM_MAX_RAW))
+                    or saved.get("identity") != self._identity()):
+                raise OSError("saved hwmon firmware mode or identity does not match")
+
+    def safety_handoff_allowed(self) -> bool:
+        return (self.enable_path is not None and self._saved_enable is not None
+                and self._saved_enable >= 2)
+
+    def kernel_safety_handoff(self) -> bool:
+        return self.watchdog_owns_fallback is not None and self.watchdog_owns_fallback()
+
     path: Path = field(default_factory=Path)
     enable_path: Path | None = None
     watchdog: HwmonWatchdog | None = None
+    watchdog_owns_fallback: Callable[[], bool] | None = field(default=None, init=False, repr=False)
     watchdog_check: Callable[[], None] | None = field(default=None, init=False, repr=False)
     watchdog_fault: Callable[[str], None] | None = field(default=None, init=False, repr=False)
     #: ``pwmN_enable`` value the firmware had before we took over.
@@ -384,11 +409,13 @@ class HwmonPwmOutput(PwmOutput):
 
         tracker = self._transition
         previous_fault = tracker.fault
-        tracker.safety = safety
+        safety_entry = safety and not self._safety_command
+        if not safety_entry:
+            tracker.safety = safety
         self._sample_transition(tracker)
         now = self.clock()
         same_target = raw == tracker.target
-        safety_entry = safety and not self._safety_command
+        new_safety_episode = safety_entry and not same_target and tracker.status(now)["healthy"]
         if not safety:
             self._safety_command = False
         if tracker.fault and tracker.fault != previous_fault:
@@ -411,6 +438,10 @@ class HwmonPwmOutput(PwmOutput):
         self._command_valid = True
         self._safety_command = safety
         accepted_at = self.clock()
+        if new_safety_episode:
+            # Give a genuine emergency target its own bounded transition
+            # only when the preceding control episode was verifiably healthy.
+            tracker = self._transition = SettlingTracker(tracker.policy)
         tracker.accept(raw, accepted_at, safety=safety)
         if corrective:
             tracker.retry_accepted(accepted_at)

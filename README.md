@@ -264,6 +264,11 @@ The status view distinguishes commanded PWM from hardware feedback and shows
 when control is still settling or could not be verified. Settling can be
 configured globally or per output.
 
+Critical-temperature and sensor-failsafe cooling bypass normal acoustic caps
+and slew limits. Use explicit safety PWM limits for pumps or any output
+with a restricted operating range. Run `fancontrold --audit-safety` to review
+existing limits before deployment. See the [emergency policy](docs/ARCHITECTURE.md#emergency-cooling).
+
 ## Importing from FanControl on Windows
 
 ```bash

@@ -74,7 +74,10 @@ def machine(tmp_path, monkeypatch):
     ]
     simulator.build()
     for chip in simulator.chips:
-        (simulator.root / chip.dirname / "fan_control_watchdog").write_text("0")
+        root = simulator.root / chip.dirname
+        (root / "fan_control_watchdog").write_text("0")
+        for tach in root.glob("fan*_input"):
+            tach.write_text("1000")
     fake = FakeWatchdogs(monkeypatch)
     journal = tmp_path / "acquired.json"
     config = tmp_path / "config.json"
@@ -287,7 +290,8 @@ def test_accepted_sensor_fallback_can_renew_but_stall_cannot(machine):
     fake.advance(6)
     assert service.tick()["controls"][service.config.controls[0].id]["command_accepted"]
     assert fake.writes(first.watchdog.path) == [12, 12]
-    control = service.config.controls[1]
+    control = next(c for c in service.config.controls if c.output_id != service.config.controls[0].output_id
+                   and c.output_id in {first.id, second.id})
     service.registry.fans[control.fan_sensor_id].path.write_text("0")
     for _ in range(6):
         service.tick()
@@ -392,7 +396,8 @@ def test_externally_armed_watchdog_during_opt_out_latches_without_touching_lease
     assert fake.writes(first.enable_path) == [1]
 
 
-def test_capped_critical_command_does_not_count_as_healthy_for_renewal(machine):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_only_explicit_critical_limits_apply_and_renew(machine, explicit):
     fake, start, _ = machine
     service = start()
     first, _ = enable(service)
@@ -402,15 +407,21 @@ def test_capped_critical_command_does_not_count_as_healthy_for_renewal(machine):
         points=[CurvePoint(20, 50), CurvePoint(80, 100)],
     ))
     control = next(c for c in service.config.controls if c.output_id == first.id)
+    control.curve_id = "critical"
     control.max_percent = 60
+    if explicit:
+        control.safety_max_percent = 60
     sensor.path.write_text("120000")
     service.tick()
     fake.advance(6)
     status = service.tick()
     assert status["critical"]
     assert status["controls"][control.id]["command_accepted"]
-    assert status["watchdogs"][service._watchdogs.key(first)]["degraded"]
-    assert fake.writes(first.watchdog.path) == [12]
+    entry = status["controls"][control.id]
+    assert entry["safety"]["accepted"]
+    assert entry["commanded_percent"] == (60 if explicit else 100)
+    assert not status["watchdogs"][service._watchdogs.key(first)]["degraded"]
+    assert fake.writes(first.watchdog.path) == [12, 12]
 
 
 @pytest.mark.parametrize("corruption", [None, "foreign-link", "different-boot", "replacement", "dangling"])
@@ -663,3 +674,107 @@ def test_stale_status_refreshes_health_without_sampling_or_changing_snapshot(mac
     assert later["feedback_percent"] is None
     assert status["controls"][control_id]["health"]["healthy"]
     assert first.feedback_observations == observation_count
+
+
+@pytest.mark.parametrize("response", ["ramp", "stall", "diverge", "reject"])
+def test_emergency_feedback_controls_watchdog_renewal(machine, monkeypatch, response):
+    fake, start, journal = machine
+    service = start()
+    first, _ = enable(service)
+    sensor = next(iter(service.registry.temps.values()))
+    service.config.curves.append(GraphCurve(
+        id="thermal", name="Thermal", sensor_id=sensor.id,
+        points=[CurvePoint(20, 30), CurvePoint(80, 40)],
+    ))
+    control = next(c for c in service.config.controls if c.output_id == first.id)
+    control.curve_id = "thermal"
+    control.max_percent, control.offset_percent, control.step_up = 45, -20, 0.1
+    service.engine.set_config(service.config)
+    sensor.path.write_text("45000")
+    service.tick()
+    raw_start = int(first.path.read_text())
+    path = first.watchdog.path
+    key = service._watchdogs.key(first)
+
+    def act(attr, raw):
+        if attr == first.path and raw == 255:
+            fake.calls.append((attr, raw))
+            return response != "reject"
+        return fake.write(attr, raw)
+
+    monkeypatch.setattr(hwmon, "_write_int", act)
+    sensor.path.write_text("95000")
+    for tick in range(1, 14):
+        fake.advance(1)
+        if tick > 1 and first.enable_path.read_text().strip() == "1":
+            if response == "ramp":
+                first.path.write_text(str(min(255, raw_start + 5 * (tick - 1))))
+            elif response == "diverge":
+                first.path.write_text(str(max(0, raw_start - 4 * (tick - 1))))
+        status = service.tick()
+        entry = status["controls"][control.id]
+        if tick == 1 and response != "reject":
+            assert entry["safety"]["accepted"]
+            assert entry["shaped_percent"] == 100
+            assert entry["health"]["state"] == "pending"
+
+    if response == "ramp":
+        assert fake.writes(path) == [12, 12, 12]
+        assert fake.writes(first.path).count(255) == 1
+        assert not status["watchdogs"][key]["fault"]
+        assert entry["health"]["state"] == "progressing"
+    else:
+        assert fake.writes(path) == [12]
+        assert status["watchdogs"][key]["fault"]
+        assert first.enable_path.read_text().strip() == "2"
+        assert key in json.loads(journal.read_text())
+        if response == "reject":
+            assert fake.writes(first.path).count(255) == 3
+
+
+@pytest.mark.parametrize("action", ["reload", "rescan", "shutdown", "ownership"])
+def test_safety_lifecycle_preserves_watchdog_handback_rules(machine, action):
+    fake, start, journal = machine
+    service = start()
+    first, _ = enable(service)
+    sensor = next(iter(service.registry.temps.values()))
+    control = next(c for c in service.config.controls if c.output_id == first.id)
+    control.firmware_sensor_id, control.firmware_below = sensor.id, 30
+    sensor.path.write_text("95000")
+    service.tick()
+    path = first.watchdog.path
+    assert service.engine.status.controls[control.id]["safety"]["state"] == "critical"
+
+    if action == "ownership":
+        first.enable_path.write_text("2")
+        status = service.tick()
+        key = service._watchdogs.key(first)
+        assert status["watchdogs"][key]["fault"]
+        assert fake.writes(path) == [12]
+        assert key in json.loads(journal.read_text())
+    elif action == "reload":
+        assert service.save_config()["ok"]
+        assert service.reload_config()["ok"]
+        service.tick()
+        assert fake.writes(path) == [12]
+        assert first.enable_path.read_text().strip() == "1"
+    else:
+        assert {"rescan": service.rescan, "shutdown": service.shutdown}[action]()["ok"]
+        assert fake.writes(path) == [12, 0]
+        assert fake.calls.index((first.enable_path, 2)) < fake.calls.index((path, 0))
+        assert not journal.exists()
+
+
+def test_emergency_rpm_grace_prevents_immediate_mechanical_stall(machine):
+    fake, start, _ = machine
+    service = start()
+    first, _ = enable(service)
+    sensor = next(iter(service.registry.temps.values()))
+    control = next(c for c in service.config.controls if c.output_id == first.id)
+    control.firmware_sensor_id, control.firmware_below = sensor.id, 30
+    service.registry.fans[control.fan_sensor_id].path.write_text("0")
+    sensor.path.write_text("95000")
+    for _ in range(8):
+        status = service.tick()
+        assert not status["controls"][control.id]["stalled"]
+        assert not status["watchdogs"][service._watchdogs.key(first)]["fault"]

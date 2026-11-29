@@ -12,17 +12,21 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
+from ..hw.base import PwmOutput
 from ..hw.registry import HardwareRegistry
 from .curves import CurveEvaluator, EvalContext
 from .models import Config, Control, clamp
+from .safety import CriticalState, OutputSafety, limit_target, number, temperature_dependencies, validate_safety
 
 log = logging.getLogger(__name__)
 
 #: How many consecutive ticks a fan may read 0 RPM while being driven before
 #: we flag it as stalled.
 STALL_TICKS = 5
+SAFETY_FAILURE_LIMIT = 3
+SAFETY_RPM_GRACE = 3.0
 
 
 @dataclass
@@ -41,6 +45,7 @@ class ControlRuntime:
     last_error: str = ""
     #: The output is currently with the firmware because it is cool enough.
     with_firmware: bool = False
+    safety: OutputSafety = field(default_factory=OutputSafety)
 
 
 @dataclass
@@ -72,7 +77,21 @@ class EngineStatus:
 
 
 class ControlEngine:
-    def __init__(self, registry: HardwareRegistry, config: Config) -> None:
+    def __init__(self, registry: HardwareRegistry, config: Config,
+                 *, clock: Callable[[], float] | None = None,
+                 boot_clock: Callable[[], float] | None = None) -> None:
+        problems = validate_safety(config)
+        if problems:
+            raise ValueError("; ".join(problems))
+        self.clock = clock or (lambda: time.monotonic())
+        self.boot_clock = boot_clock or clock or (lambda: time.clock_gettime(time.CLOCK_BOOTTIME))
+        self._sleep_offset: float | None = None
+        self.prepare_safety: Callable[[PwmOutput], None] | None = None
+        self.persist_safety_fault: Callable[[str, str], bool] | None = None
+        self.finish_safety: Callable[[PwmOutput], None] | None = None
+        self._critical_state = CriticalState()
+        self._safety_faults: dict[str, str] = {}
+        self._safety_handoffs: set[str] = set()
         self.registry = registry
         self.config = config
         self.evaluator = CurveEvaluator(config)
@@ -91,6 +110,8 @@ class ControlEngine:
         self.configure_outputs()
 
     def configure_outputs(self) -> None:
+        # Reconfigured dependencies or rediscovery interrupt the observation chain.
+        self._reset_recovery_dwell()
         self.settling_warnings: dict[str, list[str]] = {}
         for output in self.registry.controls.values():
             policy = self.config.settings.settling_policy(output.id)
@@ -115,10 +136,11 @@ class ControlEngine:
 
         for output in self.registry.controls.values():
             output.invalidate_command_cache()
+        old_bindings = {c.id: c.output_id for c in self.config.controls}
         self.config = config
         self.configure_outputs()
         self.evaluator.reconfigure(config)
-        alive = {c.id for c in config.controls}
+        alive = {c.id for c in config.controls if old_bindings.get(c.id) == c.output_id}
         self.runtime = {k: v for k, v in self.runtime.items() if k in alive}
         return errors
 
@@ -157,64 +179,111 @@ class ControlEngine:
     # the loop
 
     def tick(self) -> EngineStatus:
-        now = time.monotonic()
+        samples = {}
+        for sensor_id, sensor in self.registry.temps.items():
+            try:
+                samples[sensor_id] = sensor.sample(self.clock)
+            except OSError:
+                samples[sensor_id] = (None, self.clock())
+        fans = self.registry.read_fans()
+        now = self.clock()
         dt = 0.0 if self._last_tick is None else max(0.0, now - self._last_tick)
         self._last_tick = now
 
-        temperatures = self.registry.read_temperatures()
+        timeout = self.config.settings.temperature_timeout_seconds
+        temperatures = {}
+        invalid = {}
+        for sensor_id, (value, timestamp) in samples.items():
+            if value is None:
+                invalid[sensor_id] = "unavailable"
+            elif not number(value, -50, 200):
+                invalid[sensor_id] = "invalid"
+            elif not number(now - timestamp, 0, timeout) or now - timestamp >= timeout:
+                invalid[sensor_id] = "stale"
+            temperatures[sensor_id] = None if sensor_id in invalid else value
         self._temperatures = temperatures
-        fans = self.registry.read_fans()
+        dependencies = temperature_dependencies(self.config)
+        used = set().union(*dependencies.values())
+        gap = min(timeout, max(0.2, self.config.settings.update_interval) * 1.5)
+        offset = self.boot_clock() - now
+        if self._sleep_offset is not None and offset - self._sleep_offset > 0.5:
+            self._reset_recovery_dwell()
+        self._sleep_offset = offset
+        sample_times = {sensor_id: timestamp for sensor_id, (_, timestamp) in samples.items()}
+        critical_reasons = self._critical_state.update(
+            self.config.settings, used, temperatures, sample_times, now, gap
+        )
 
         ctx = EvalContext(
             temperatures=temperatures,
             dt=dt,
-            control_values={
-                control_id: rt.applied_percent for control_id, rt in self.runtime.items()
-            },
+            control_values={control_id: rt.applied_percent for control_id, rt in self.runtime.items()},
         )
         curve_values, curve_errors = self.evaluator.evaluate_all(ctx)
-
-        critical, critical_messages = self._check_critical(temperatures)
-
         status = EngineStatus(
             timestamp=time.time(),
             control_enabled=self.config.settings.control_enabled,
-            critical=critical,
+            critical=bool(critical_reasons),
             temperatures=temperatures,
             fans=fans,
             curve_values=curve_values,
             curve_errors=curve_errors,
-            messages=list(critical_messages),
+            messages=[f"{reason}: requesting full speed within safety limits" for reason in critical_reasons],
         )
-
         for control in self.config.controls:
-            entry = self._apply_control(control, curve_values, curve_errors, fans, dt, critical, now)
+            sensor_ids = dependencies.get(control.id, ())
+            reasons = [f"temperature sensor {sensor_id!r} is {invalid.get(sensor_id, 'missing')}"
+                       for sensor_id in sorted(sensor_ids) if temperatures.get(sensor_id) is None]
+            expiries = [samples[sensor_id][1] + timeout for sensor_id in sensor_ids
+                        if temperatures.get(sensor_id) is not None]
+            valid_until = min(expiries, default=None)
+            control_now = self.clock()
+            if valid_until is not None and control_now >= valid_until:
+                reasons.append("temperature feedback became stale during this control iteration")
+            entry = self._apply_control(control, curve_values, curve_errors, fans, dt,
+                                        critical_reasons, reasons, control_now,
+                                        valid_until - timeout if valid_until is not None else now, gap)
+            entry["temperature_valid_until_monotonic"] = valid_until
             status.controls[control.id] = entry
 
         self.status = status
         return status
 
-    def _check_critical(self, temperatures: dict[str, float | None]) -> tuple[bool, list[str]]:
-        """Any sensor a curve actually uses being too hot forces full speed."""
+    def _reset_recovery_dwell(self) -> None:
+        self._critical_state.dwell.reset()
+        for runtime in self.runtime.values():
+            runtime.safety.dwell.reset()
 
-        limit = self.config.settings.critical_temperature
-        if limit <= 0:
-            return False, []
+    def load_safety_fault(self, output_id: str, reason: str) -> None:
+        self._safety_faults[output_id] = reason
 
-        used: set[str] = set()
-        for curve in self.config.curves:
-            used.update(curve.sensor_ids())
+    def _latch_safety_failure(self, output_id: str, reason: str) -> None:
+        if output_id not in self._safety_faults:
+            self._safety_faults[output_id] = reason
+            log.error("%s: safety control latched: %s", output_id, reason)
 
-        messages: list[str] = []
-        critical = False
-        for sensor_id in used:
-            value = temperatures.get(sensor_id)
-            if value is not None and value >= limit:
-                critical = True
-                messages.append(
-                    f"{sensor_id} is at {value:.1f} °C (limit {limit:.0f} °C): forcing full speed"
-                )
-        return critical, messages
+    def _report_safety_failure(self, output, entry: dict) -> None:
+        reason = self._safety_faults[output.id]
+        entry["safety_fault"] = reason
+        entry["error"] = reason
+        entry["managed"] = False
+        if self.persist_safety_fault is not None and not self.persist_safety_fault(output.id, reason):
+            entry["safety"]["fallback"] = "journal unavailable; cooling needs operator verification"
+        elif output.kernel_safety_handoff():
+            entry["safety"]["fallback"] = "kernel watchdog or ownership recovery"
+        elif output.acquired and output.safety_handoff_allowed():
+            if output.id not in self._safety_handoffs:
+                self._safety_handoffs.add(output.id)
+                error = self.registry.release_all((output.id,)).get(output.id)
+                if error:
+                    self._safety_faults[output.id] = f"{reason}; firmware handback failed: {error}"
+                    entry["safety_fault"] = entry["error"] = self._safety_faults[output.id]
+            entry["safety"]["fallback"] = ("firmware handback unverified" if output.acquired
+                                           else "firmware mode verified")
+        else:
+            entry["safety"]["fallback"] = ("operator verification required" if output.acquired
+                                           else "output left unowned")
+        entry["health"] = output.control_health()
 
     def _target_percent(
         self,
@@ -238,22 +307,17 @@ class ControlEngine:
         control: Control,
         rt: ControlRuntime,
         output: Any,
-        critical: bool,
+        safety_active: bool,
         entry: dict[str, Any],
     ) -> bool:
-        """Hand the output to the firmware while it is cool, and back when not.
-
-        Returns True when the firmware has it this tick. A sensor that cannot
-        be read, or a critical temperature anywhere, always means we take it:
-        the firmware keeping a fan stopped is exactly wrong in either case.
-        """
+        """Use configured cool-temperature delegation outside active safety."""
 
         if control.firmware_below <= 0:
             rt.with_firmware = False
             return False
 
         temperature = self._temperatures.get(control.firmware_sensor_id)
-        if critical or temperature is None:
+        if safety_active or temperature is None:
             hand_over = False
         elif temperature >= control.firmware_below:
             hand_over = False
@@ -288,11 +352,29 @@ class ControlEngine:
         curve_errors: dict[str, str],
         fans: dict[str, float | None],
         dt: float,
-        critical: bool,
+        critical_reasons: list[str],
+        sensor_reasons: list[str],
         now: float,
+        evidence_at: float,
+        observation_gap: float,
     ) -> dict[str, Any]:
         rt = self.runtime.setdefault(control.id, ControlRuntime())
         output = self.registry.controls.get(control.output_id)
+        settings = self.config.settings
+        if control.curve_id and control.curve_id not in curve_values:
+            sensor_reasons.append(curve_errors.get(control.curve_id, "curve could not be evaluated"))
+        if control.enabled:
+            rt.safety.observe(sensor_reasons, evidence_at, now,
+                              settings.emergency_recovery_seconds, observation_gap)
+        triggers = [*critical_reasons, *rt.safety.reasons] if control.enabled else []
+        safety_active = bool(triggers)
+        previous_phase = rt.safety.phase
+        phase = ("critical" if critical_reasons else "failsafe") if safety_active else "normal"
+        failsafe = settings.failsafe_percent or 100.0
+        if phase == "failsafe" and not settings.failsafe_percent:
+            triggers.append("zero failsafe setting requests full cooling within safety limits")
+        recovering = not safety_active and previous_phase != "normal"
+        rt.safety.phase = phase
 
         entry: dict[str, Any] = {
             "id": control.id,
@@ -310,6 +392,8 @@ class ControlEngine:
             "shaped_percent": None,
             "commanded_percent": None,
             "health": {"state": "unmanaged", "ownership": "unowned"},
+            "safety": {"state": phase, "triggers": triggers, "accepted": False,
+                       "target_percent": None, "restrictions": {}},
         }
 
         if output is None:
@@ -317,6 +401,10 @@ class ControlEngine:
             # shouting about, even when its hardware is missing - that is the
             # normal state of an imported control with nothing to drive here.
             if control.enabled:
+                if safety_active and previous_phase != "normal":
+                    self._latch_safety_failure(control.output_id, "output disappeared during cooling demand")
+                    if self.persist_safety_fault is not None:
+                        self.persist_safety_fault(control.output_id, self._safety_faults[control.output_id])
                 rt.last_error = f"output {control.output_id!r} was not found"
                 entry["error"] = rt.last_error
                 entry["health"] = {"state": "unavailable", "ownership": "unowned",
@@ -334,8 +422,11 @@ class ControlEngine:
             entry["applied_percent"] = entry["hardware_percent"] or 0.0
             return entry
 
-        if output.restore_pending or not control.enabled or not self.config.settings.control_enabled:
-            if output.acquired:
+        if not control.enabled or not settings.control_enabled:
+            enabled_alias = settings.control_enabled and any(
+                c is not control and c.enabled and c.output_id == output.id for c in self.config.controls
+            )
+            if output.acquired and not enabled_alias:
                 error = self.registry.release_all((output.id,)).get(output.id)
                 if error:
                     entry["error"] = error
@@ -344,30 +435,82 @@ class ControlEngine:
             entry["applied_percent"] = entry["hardware_percent"] or 0.0
             return entry
 
-        if self._leave_to_firmware(control, rt, output, critical, entry):
+        if output.restore_pending and (safety_active or recovering):
+            self._latch_safety_failure(output.id, "ownership could not be verified during cooling demand")
+
+        if output.id in self._safety_faults:
+            self._report_safety_failure(output, entry)
+            entry["requested_percent"] = 100.0 if phase == "critical" else (
+                failsafe if phase == "failsafe" else 0.0)
+            entry["applied_percent"] = rt.applied_percent
+            return entry
+
+        if output.restore_pending:
+            error = self.registry.release_all((output.id,)).get(output.id)
+            if error:
+                entry["error"] = error
             entry["health"] = output.control_health()
+            entry["requested_percent"] = 0.0
+            entry["applied_percent"] = entry["hardware_percent"] or 0.0
+            return entry
+
+        if not recovering and self._leave_to_firmware(control, rt, output, safety_active, entry):
+            entry["health"] = output.control_health()
+            if entry["with_firmware"] and self.finish_safety is not None:
+                self.finish_safety(output)
             return entry
 
         requested, error = self._target_percent(control, curve_values, curve_errors)
-        if critical:
-            requested = 100.0
+        if safety_active:
+            requested = 100.0 if phase == "critical" else failsafe
+            error = "; ".join(rt.safety.reasons)
         rt.requested_percent = requested
-
-        shaped = self._shape(control, output, rt, requested, dt, now)
-        entry["shaped_percent"] = round(shaped, 2)
+        previous_applied = rt.applied_percent
+        shaped = None
 
         try:
-            if critical or error:
+            if safety_active:
+                if self.prepare_safety is not None:
+                    self.prepare_safety(output)
+                # Never reduce established cooling on entry or a change of
+                # trigger unless an explicit safety or driver limit requires it.
+                retained = rt.applied_percent if output.acquired else 0.0
+                if previous_phase in ("normal", "recovery") or not output.acquired:
+                    retained = max(retained, entry["hardware_percent"] or 0.0)
+                demand = max(requested, retained)
+                shaped, limits = limit_target(output, control, demand)
+                entry["safety"].update(target_percent=shaped, restrictions=limits,
+                                       retained_duty_floor_percent=retained)
+                rt.kick_until = 0.0
                 output.set_safety_percent(shaped)
             else:
+                shaped = self._shape(control, output, rt, requested, dt, now)
+                if recovering:
+                    step = min(control.step_down or settings.emergency_step_down,
+                               settings.emergency_step_down) * min(dt, 1.0)
+                    if shaped < rt.applied_percent - step:
+                        shaped = rt.applied_percent - step
+                        rt.safety.phase = entry["safety"]["state"] = "recovery"
+                if control.safety_min_percent is not None or control.safety_max_percent is not None:
+                    shaped, limits = limit_target(output, control, shaped, emergency=False)
+                    entry["safety"]["restrictions"] = limits
                 output.set_percent(shaped)
             entry["command_accepted"] = True
             rt.applied_percent = shaped
             rt.last_error = error
+            rt.safety.failures = 0
         except OSError as exc:
             rt.last_error = str(exc)
             log.warning("cannot drive %s: %s", control.output_id, exc)
+            if safety_active or recovering:
+                rt.safety.failures += 1
+                if recovering:
+                    rt.safety.phase = entry["safety"]["state"] = "recovery"
+                if output.restore_pending or rt.safety.failures >= SAFETY_FAILURE_LIMIT:
+                    self._latch_safety_failure(output.id, rt.last_error)
 
+        entry["shaped_percent"] = round(shaped, 2) if shaped is not None else None
+        entry["safety"]["failed_submissions"] = rt.safety.failures
         health = output.control_health()
         if not entry.get("command_accepted"):
             health["healthy"] = False
@@ -377,7 +520,24 @@ class ControlEngine:
         entry["commanded_percent"] = health.get(
             "commanded_percent", rt.applied_percent if "command_accepted" in entry else None
         )
-        if entry.get("command_accepted") and health["state"] in ("settled", "unsupported"):
+        if safety_active and entry.get("command_accepted"):
+            commanded = entry["commanded_percent"]
+            entry["safety"]["accepted"] = commanded is not None and abs(commanded - shaped) < 0.02
+            if not entry["safety"]["accepted"]:
+                self._latch_safety_failure(output.id, "backend command did not match the bounded safety target")
+            elif health.get("faulted") and health.get("retries", 0) >= health.get("retry_limit", 0):
+                self._latch_safety_failure(output.id, health["reason"])
+        pwm_settled = entry.get("command_accepted") and health["state"] in ("settled", "unsupported")
+        if safety_active and pwm_settled:
+            if (previous_phase not in ("critical", "failsafe")
+                    or rt.safety.pwm_settled_at is None or shaped != previous_applied):
+                rt.safety.pwm_settled_at = now
+        else:
+            rt.safety.pwm_settled_at = None
+        rpm_ready = not safety_active or (
+            rt.safety.pwm_settled_at is not None and now - rt.safety.pwm_settled_at >= SAFETY_RPM_GRACE
+        )
+        if pwm_settled and rpm_ready:
             duty = entry["commanded_percent"]
             self._update_stall(control, rt, fans, shaped if duty is None else duty)
         else:
@@ -394,6 +554,14 @@ class ControlEngine:
                 "kicking": now < rt.kick_until,
             }
         )
+        if (entry["safety"]["state"] == "normal" and entry.get("command_accepted")
+                and health.get("state") in ("settled", "unsupported")
+                and self.finish_safety is not None):
+            self.finish_safety(output)
+        if safety_active and rt.stalled:
+            self._latch_safety_failure(output.id, "tachometer reports a stall after PWM settled")
+        if output.id in self._safety_faults:
+            self._report_safety_failure(output, entry)
         return entry
 
     def _shape(

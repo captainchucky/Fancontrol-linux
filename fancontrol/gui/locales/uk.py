@@ -145,6 +145,8 @@ CATALOG: dict[str, str] = {
         "Показує 0 об/хв, хоча мав би крутитися — підніміть мінімальну швидкість "
         "або швидкість старту.",
     "No matching hardware on this machine.": "На цьому комп'ютері немає такого обладнання.",
+    "Critical temperature — emergency cooling active.": "Критична температура — аварійне охолодження активне.",
+    "Cooling is returning gradually to normal.": "Охолодження поступово повертається до звичайного режиму.",
     "Commanded PWM: {percent}%": "Заданий ШІМ: {percent}%",
     "Hardware PWM: {percent}%": "Фактичний ШІМ: {percent}%",
     "Fan output could not be verified.": "Не вдалося перевірити вихід вентилятора.",

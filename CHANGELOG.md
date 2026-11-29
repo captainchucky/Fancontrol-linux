@@ -2,6 +2,10 @@
 
 ## Unreleased (1.2.0)
 
+* Apply emergency cooling before normal acoustic shaping, with explicit
+  output limits, continuous recovery evidence and feedback-aware watchdog
+  decisions. Persist safety faults, audit cap migration and allow calibration
+  to be disabled for acceptance testing.
 * Track requested, commanded and measured PWM separately, with configurable
   settling, bounded retries, and feedback-aware watchdog health.
 * Add opt-in device-level kernel watchdog protection for supported hwmon

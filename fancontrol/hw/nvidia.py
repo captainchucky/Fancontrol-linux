@@ -204,6 +204,41 @@ class NvidiaPwmOutput(PwmOutput):
         if self._verify_on_submit:
             self._verify_manual_policy()
 
+    def safety_identity(self) -> dict:
+        try:
+            uuid = self.nvml.device_uuid(self.handle)
+            if uuid != self.device.details.get("uuid") or not 0 <= self.fan_index < self.nvml.num_fans(self.handle):
+                raise OSError("NVIDIA GPU UUID or fan registration changed")
+        except NvmlError as exc:
+            raise OSError(f"cannot verify NVIDIA GPU and fan identity: {exc}") from exc
+        return {"backend": "nvidia", "uuid": uuid, "fan": self.fan_index}
+
+    def verify_safety_firmware(self, saved: dict | None) -> None:
+        try:
+            if self._read_policy() != NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW:
+                raise OSError("automatic NVIDIA fan policy could not be verified")
+        except NvmlError as exc:
+            raise OSError(str(exc)) from exc
+        if saved is not None and (type(saved.get("policy")) is not int
+                                  or saved["policy"] != NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW
+                                  or "target" not in saved or saved["target"] is not None):
+            raise OSError("saved NVIDIA fan policy was not verifiably automatic")
+
+    def reported_safety_bounds(self) -> tuple[float, float] | None:
+        try:
+            return self.nvml.fan_speed_bounds(self.handle)
+        except NvmlError as exc:
+            if exc.code == NVML_ERROR_NOT_SUPPORTED:
+                return None
+            raise OSError(f"cannot read NVIDIA fan limits: {exc}") from exc
+
+    def safety_bounds(self) -> tuple[float, float]:
+        bounds = self.reported_safety_bounds()
+        return (bounds[0], min(100, bounds[1])) if bounds is not None else super().safety_bounds()
+
+    def safety_handoff_allowed(self) -> bool:
+        return self._saved_policy == NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW
+
     def control_health(self) -> dict:
         return {"state": "unsupported", "commanded_percent": self._submitted_percent,
                 "ownership": ("restoration_pending" if self.restore_pending

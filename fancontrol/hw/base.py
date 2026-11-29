@@ -59,6 +59,11 @@ class TempSensor:
         """Temperature in degrees Celsius, or ``None`` if unreadable."""
         raise NotImplementedError
 
+    def sample(self, clock: Callable[[], float]) -> tuple[float | None, float]:
+        """Return a reading and a monotonic time no later than its acquisition."""
+        started = clock()
+        return self.read(), started
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -140,6 +145,29 @@ class PwmOutput:
 
     def invalidate_command_cache(self) -> None:
         """Forget a prior command when policy or ownership changes."""
+
+    safety_pwm_steps = 100
+
+    def safety_identity(self) -> dict:
+        raise OSError("backend cannot verify safety recovery identity")
+
+    def verify_safety_firmware(self, saved: dict | None) -> None:
+        raise OSError("backend cannot verify automatic fan control")
+
+    def reported_safety_bounds(self) -> tuple[float, float] | None:
+        return None
+
+    def safety_bounds(self) -> tuple[float, float]:
+        """Known limits on emergency submissions. Backends may narrow them."""
+        return 0, 100
+
+    def safety_handoff_allowed(self) -> bool:
+        """Whether verified release would restore known automatic control."""
+        return False
+
+    def kernel_safety_handoff(self) -> bool:
+        """Whether the kernel watchdog owns fallback for this output."""
+        return False
 
     def set_safety_percent(self, percent: float) -> None:
         """Apply a critical-temperature or failsafe target."""

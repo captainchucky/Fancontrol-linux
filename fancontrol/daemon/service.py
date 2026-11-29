@@ -20,6 +20,7 @@ from typing import Any, BinaryIO, Callable
 from ..core import config as config_module
 from ..core.engine import ControlEngine
 from ..core.models import Config, validate
+from ..core.safety import SAFETY_PREFIX
 from ..hw.base import PwmOutput
 from ..hw.registry import HardwareRegistry
 from ..importer.fancontrol_json import FanControlImporter
@@ -52,6 +53,7 @@ class FanControlService:
         registry: HardwareRegistry | None = None,
         session: bool = False,
         read_only: bool = False,
+        allow_calibration: bool = True,
     ) -> None:
         self.config_path = config_path or config_module.default_config_path(session)
         self.registry = registry if registry is not None else HardwareRegistry()
@@ -69,6 +71,8 @@ class FanControlService:
         self._cancel_calibration = threading.Event()
         self._closed = False
         self._read_only = read_only
+        self._allow_calibration = allow_calibration
+        self._live_safety_intents: set[str] = set()
         self._journal_lock: BinaryIO | None = None
         self._boot_id: str | None = None
 
@@ -120,7 +124,18 @@ class FanControlService:
             except OSError as exc:
                 log.warning("could not write the initial configuration: %s", exc)
 
-        self.engine = ControlEngine(self.registry, self.config)
+        self.engine = ControlEngine(
+            self.registry, self.config, clock=lambda: self._watchdogs.clock(),
+            boot_clock=lambda: self._watchdogs.boot_clock(),
+        )
+        self.engine.prepare_safety = self._prepare_safety
+        self.engine.persist_safety_fault = self._persist_safety_fault
+        self.engine.finish_safety = self._finish_safety
+        for key, record in self._held.items():
+            if key.startswith(SAFETY_PREFIX):
+                reason = record.get("reason") if isinstance(record, dict) else None
+                self.engine.load_safety_fault(key[len(SAFETY_PREFIX):],
+                                              reason or "unresolved safety record; verify firmware handback")
 
     def _recover_outputs(self) -> None:
         """Restore journaled outputs against the current inventory."""
@@ -128,7 +143,8 @@ class FanControlService:
         for output in self.registry.controls.values():
             output.track_ownership(self._record_acquisition, self._record_restoration)
         for output_id, saved in list(self._held.items()):
-            if (output_id.startswith(PREFIX) or self._watchdogs.blocked_output(output_id)
+            if (output_id.startswith((PREFIX, SAFETY_PREFIX)) or SAFETY_PREFIX + output_id in self._held
+                    or self._watchdogs.blocked_output(output_id)
                     or isinstance(saved, dict) and isinstance(saved.get("watchdog"), str)
                     and saved["watchdog"] in self._held):
                 continue
@@ -155,11 +171,67 @@ class FanControlService:
         state.save(held, self._state_path)
         self._held = held
 
+    def _prepare_safety(self, output: PwmOutput) -> None:
+        if self._read_only:
+            raise OSError("dry run: hardware writes are disabled")
+        key = SAFETY_PREFIX + output.id
+        existing = self._held.get(key)
+        if key in self._held:
+            if (output.id not in self._live_safety_intents or not isinstance(existing, dict)
+                    or existing.get("identity") != output.safety_identity()):
+                raise OSError("unresolved safety record or changed device identity")
+            return
+        if output.kernel_safety_handoff() or (
+            self.config.settings.watchdog_seconds and self._watchdogs.key(output) is not None
+        ):
+            return  # WP3 persists its device session before manual acquisition.
+        record = {"boot_id": self._boot_id, "identity": output.safety_identity(),
+                  "reason": "interrupted safety cooling; verify firmware handback",
+                  "phase": "intent"}
+        self._save_held({**self._held, key: record})
+        self._live_safety_intents.add(output.id)
+
+    def _persist_safety_fault(self, output_id: str, reason: str) -> bool:
+        key = SAFETY_PREFIX + output_id
+        output = self.registry.controls.get(output_id)
+        if key not in self._held and output is not None and output.kernel_safety_handoff():
+            return True
+        previous = self._held.get(key)
+        if isinstance(previous, dict) and previous.get("phase") == "fault":
+            return True
+        self._live_safety_intents.discard(output_id)
+        try:
+            if not isinstance(previous, dict):
+                if output is None or self._read_only:
+                    return False
+                previous = {"boot_id": self._boot_id, "identity": output.safety_identity()}
+            self._save_held({**self._held, key: {**previous, "phase": "fault", "reason": reason}})
+            return True
+        except OSError:
+            log.exception("%s: safety fault could not be persisted", output_id)
+            # The prior durable intent still blocks acquisition on restart.
+            return key in self._held
+
+    def _finish_safety(self, output: PwmOutput) -> None:
+        if output.id not in self._live_safety_intents:
+            return
+        key = SAFETY_PREFIX + output.id
+        try:
+            self._save_held({k: v for k, v in self._held.items() if k != key})
+        except OSError:
+            log.exception("%s: could not clear completed safety intent", output.id)
+        else:
+            self._live_safety_intents.discard(output.id)
+
     def _record_acquisition(self, output: PwmOutput) -> None:
         if self._read_only:
             raise OSError("dry run: hardware writes are disabled")
         if output.id in self._held or self._watchdogs.blocked_output(output.id):
             raise OSError(f"{output.id} has an unresolved recovery record")
+        key = SAFETY_PREFIX + output.id
+        if key in self._held and (output.id not in self._live_safety_intents
+                                  or self._held[key].get("identity") != output.safety_identity()):
+            raise OSError(f"{output.id} has an unresolved safety record or changed identity")
         self._watchdogs.acquire(output, self.config.settings.watchdog_seconds,
                                 self.config.settings.update_interval)
         record = {**output.saved_state(), "boot_id": self._boot_id}
@@ -188,6 +260,8 @@ class FanControlService:
         status["calibration"] = {k: dict(v) for k, v in self.calibration.items()}
         status["ownership_errors"] = dict(self._recovery_errors)
         status["watchdogs"] = self._watchdogs.status()
+        status["safety_records"] = {key: record for key, record in self._held.items()
+                                    if key.startswith(SAFETY_PREFIX)}
         status["settling_warnings"] = dict(self.engine.settling_warnings) if self.engine is not None else {}
         # Refresh age and expiry from the tracker without sampling hardware or
         # changing the stored engine snapshot.
@@ -277,12 +351,20 @@ class FanControlService:
         finally:
             self._lock.release()
 
+    def _unresolved_records(self) -> set[str]:
+        clean_live_intents = {
+            SAFETY_PREFIX + output_id for output_id in self._live_safety_intents
+            if output_id not in self._held and output_id in self.registry.controls
+            and not self.registry.controls[output_id].acquired
+        }
+        return self._held.keys() - clean_live_intents
+
     def _restoration_result(
         self, errors: dict[str, str] | None = None, *, retained: list[str] | None = None
     ) -> dict[str, Any]:
         retained = retained or []
         unresolved = self._recovery_errors | (errors or {})
-        for output_id in self._held.keys() - set(retained):
+        for output_id in self._unresolved_records() - set(retained):
             unresolved.setdefault(output_id, "restoration is incomplete")
         if unresolved:
             return fail("output restoration incomplete", outputs=unresolved, retained=retained)
@@ -303,10 +385,13 @@ class FanControlService:
             except Exception:
                 self._watchdogs.failed_tick()
                 raise
+            if any(e["paused"] and e["safety"]["state"] in ("critical", "failsafe")
+                   for e in status["controls"].values()):
+                self._cancel_calibration.set()
             required_tachs = {control.id for control in self.config.controls if control.fan_sensor_id}
             self._watchdogs.finish_tick(
                 status["controls"], started, self.config.settings.update_interval, required_tachs,
-                prior_observations, critical=status["critical"],
+                prior_observations,
             )
             self._watchdogs.idle()
             return self._status_details(status)
@@ -435,15 +520,19 @@ class FanControlService:
                 self.registry.discover()
                 self._recover_outputs()
                 self.engine.configure_outputs()
-            if self._held or errors:
+            if self._unresolved_records() or errors:
                 return self._restoration_result(errors | self._recovery_errors)
             return ok(**self.get_inventory())
 
     def acknowledge_watchdog_offline(self, key: str) -> dict[str, Any]:
-        """Inspect and update the selected journal record without startup or shutdown recovery."""
+        return self._offline_acknowledge(
+            lambda: self.acknowledge_watchdog(key), lambda: self._watchdogs.record_ids(key)
+        )
+
+    def _offline_acknowledge(self, acknowledge, selected_records) -> dict[str, Any]:
+        """Inspect selected records without startup or shutdown recovery."""
         if self.engine is not None or self._read_only:
-            return fail("watchdog acknowledgement requires an offline, non-dry-run invocation",
-                        remaining_records=[])
+            return fail("acknowledgement requires an offline, non-dry-run invocation", remaining_records=[])
         try:
             with state.lock(self._state_path):
                 self._boot_id = state.boot_id()
@@ -451,12 +540,78 @@ class FanControlService:
                 self.config = config_module.load(self.config_path)
                 self.registry.discover()
                 self._watchdogs.bind(self.registry.controls.values())
-                result = self.acknowledge_watchdog(key)
-                remaining = self._held.keys() - self._watchdogs.record_ids(key)
-                return {**result, "remaining_records": sorted(remaining)}
+                result = acknowledge()
+                return {**result, "remaining_records": sorted(self._held.keys() - selected_records())}
         except (OSError, ValueError) as exc:
-            remaining = self._held.keys() - self._watchdogs.record_ids(key)
-            return fail(str(exc), remaining_records=sorted(remaining))
+            return fail(str(exc), remaining_records=sorted(self._held.keys() - selected_records()))
+        finally:
+            self.registry.close()
+
+    def acknowledge_safety_offline(self, output_id: str) -> dict[str, Any]:
+        key = SAFETY_PREFIX + output_id
+
+        def acknowledge():
+            if self.config.settings.control_enabled:
+                return fail("disable control in the saved configuration before acknowledging")
+            record = self._held.get(key)
+            output = self.registry.controls.get(output_id)
+            if not isinstance(record, dict) or output is None:
+                return fail("no verifiable safety record and output")
+            if record.get("boot_id") != self._boot_id or record.get("identity") != output.safety_identity():
+                return fail("original safety record boot or device registration does not match")
+            watchdog_key = self._watchdogs.key(output)
+            if watchdog_key in self._held:
+                return fail("resolve the watchdog record before acknowledging the safety fault")
+            if watchdog_key is not None:
+                self._watchdogs.check(watchdog_key)
+            saved = self._held.get(output_id)
+            if output_id in self._held and (
+                not isinstance(saved, dict) or saved.get("boot_id", self._boot_id) != self._boot_id
+                or saved.get("watchdog") is not None
+            ):
+                return fail("output recovery record could not be verified")
+            output.verify_safety_firmware(saved)
+            self._save_held({k: v for k, v in self._held.items() if k not in (key, output_id)})
+            return ok()
+
+        return self._offline_acknowledge(acknowledge, lambda: {key, output_id})
+
+    def audit_safety_configuration(self) -> dict[str, Any]:
+        """Report configured and reported limits without opening the recovery journal."""
+        if self.engine is not None or not self.config_path.is_file():
+            return fail("audit requires an offline invocation and an existing configuration")
+        try:
+            config = config_module.load(self.config_path)
+            problems = validate(config)
+            if problems:
+                return fail("configuration must be valid before its limits can be audited",
+                            configuration_errors=problems)
+            self.registry.discover()
+            rows = []
+            for control in config.controls:
+                output = self.registry.controls.get(control.output_id)
+                bounds = None
+                unavailable = "hardware output unavailable" if output is None else "physical limits not reported"
+                if output is not None:
+                    try:
+                        bounds = output.reported_safety_bounds()
+                    except OSError as exc:
+                        unavailable = str(exc)
+                low = max(bounds[0] if bounds is not None else 0, control.safety_min_percent or 0)
+                high = min(bounds[1] if bounds is not None else 100,
+                           control.safety_max_percent if control.safety_max_percent is not None else 100)
+                rows.append({
+                    "control_id": control.id, "output_id": control.output_id, "enabled": control.enabled,
+                    "normal_limits": [control.min_percent, control.max_percent],
+                    "explicit_safety_limits": [control.safety_min_percent, control.safety_max_percent],
+                    "backend_reported_limits": bounds,
+                    "hardware_limit_information": unavailable if bounds is None else "reported by backend",
+                    "normal_min_may_be_bypassed": control.enabled and low < control.min_percent,
+                    "normal_max_may_be_bypassed": control.enabled and high > control.max_percent,
+                })
+            return ok(controls=rows, configuration_errors=[])
+        except (OSError, ValueError) as exc:
+            return fail(str(exc))
         finally:
             self.registry.close()
 
@@ -691,9 +846,18 @@ class FanControlService:
     def _calibration_problem(self, control_id: str) -> str:
         """Why this control cannot be calibrated, or an empty string."""
 
+        if not self._allow_calibration or self._read_only:
+            return "calibration is disabled for this daemon invocation"
         control = self.config.control_by_id(control_id)
         if control is None:
             return f"no control with id {control_id!r}"
+        if SAFETY_PREFIX + control.output_id in self._held:
+            return "calibration is unavailable with unresolved safety recovery"
+        if self.engine is not None and (
+            self.engine.status.critical or self.engine.status.controls.get(control_id, {})
+            .get("safety", {}).get("state") in ("critical", "failsafe", "recovery")
+        ):
+            return "calibration is unavailable during active cooling protection"
         if not control.fan_sensor_id:
             return (
                 f"{control.name} has no fan tachometer assigned, so its speed "
@@ -781,6 +945,10 @@ class FanControlService:
         # Keep the measurement on the control, the way an imported FanControl
         # calibration is kept, so the UI can show what this fan actually does.
         with self._lock:
+            if self._cancel_calibration.is_set():
+                outcome = fail("calibration cancelled", control_id=control_id, state="failed")
+                self.calibration[control_id] = outcome
+                return outcome
             control = self.config.control_by_id(control_id)
             if control is not None:
                 control.calibration = sorted(

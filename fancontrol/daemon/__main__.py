@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import signal
@@ -55,10 +56,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true",
         help="read sensors and evaluate curves, but never write a PWM value",
     )
-    parser.add_argument(
+    offline = parser.add_mutually_exclusive_group()
+    offline.add_argument(
         "--acknowledge-watchdog", metavar="DEVICE",
         help="clear a verified watchdog fault offline with control disabled in the configuration",
     )
+    offline.add_argument(
+        "--acknowledge-safety", metavar="OUTPUT",
+        help="clear a verified output safety fault offline with control disabled",
+    )
+    offline.add_argument("--audit-safety", action="store_true",
+                         help="report potential emergency limit bypasses without hardware writes")
+    parser.add_argument("--disable-calibration", action="store_true",
+                        help="refuse all calibration for this daemon invocation")
     return parser
 
 
@@ -66,24 +76,33 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _setup_logging(args.verbose)
 
-    if not args.session and not args.no_dbus and not args.acknowledge_watchdog and os.geteuid() != 0:
+    if (not args.session and not args.no_dbus and not (args.acknowledge_watchdog or args.acknowledge_safety or args.audit_safety)
+            and os.geteuid() != 0):
         log.warning(
             "not running as root: PWM outputs are not writable and registering "
             "on the system bus will fail. Use --session for a test run."
         )
 
     config_path = args.config or config_module.default_config_path(args.session)
-    service = FanControlService(config_path=config_path, session=args.session, read_only=args.dry_run)
+    service = FanControlService(config_path=config_path, session=args.session, read_only=args.dry_run,
+                                allow_calibration=not args.disable_calibration)
+    if args.audit_safety:
+        result = service.audit_safety_configuration()
+        print(json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
 
-    if args.acknowledge_watchdog is not None:
-        result = service.acknowledge_watchdog_offline(args.acknowledge_watchdog)
+    if args.acknowledge_watchdog is not None or args.acknowledge_safety is not None:
+        if args.acknowledge_watchdog is not None:
+            result = service.acknowledge_watchdog_offline(args.acknowledge_watchdog)
+        else:
+            result = service.acknowledge_safety_offline(args.acknowledge_safety)
         if result["remaining_records"]:
             log.warning("unrelated recovery records preserved: %s",
                         ", ".join(result["remaining_records"]))
         if not result["ok"]:
             log.error("%s", result["error"])
             return 1
-        log.info("watchdog fault acknowledged for %s", args.acknowledge_watchdog)
+        log.info("fault acknowledged for %s", args.acknowledge_watchdog or args.acknowledge_safety)
         return 0
 
     try:

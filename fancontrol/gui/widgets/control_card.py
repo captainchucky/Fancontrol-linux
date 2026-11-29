@@ -487,6 +487,7 @@ class ControlCard(QFrame):
 
         note = ""
         colour = ""
+        safety = entry.get("safety", {})
         if entry.get("paused"):
             note, colour = tr("Calibrating — the curve is standing down."), "#f67400"
         elif entry.get("error"):
@@ -494,6 +495,10 @@ class ControlCard(QFrame):
         elif health.get("state") in {"mismatch", "unavailable", "restoring"}:
             note = tr("Fan output could not be verified.")
             colour = "#da4453"
+        elif safety.get("state") == "critical":
+            note, colour = tr("Critical temperature — emergency cooling active."), "#da4453"
+        elif safety.get("state") == "recovery":
+            note, colour = tr("Cooling is returning gradually to normal."), "#f67400"
         elif health.get("state") in {"pending", "progressing", "tracking"}:
             note, colour = tr("Waiting for the fan output to settle."), "#f67400"
         elif entry.get("stalled"):

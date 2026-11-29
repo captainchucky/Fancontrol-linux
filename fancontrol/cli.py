@@ -146,6 +146,11 @@ def cmd_status(client, args) -> int:
             note = yellow("spinning up")
         elif not entry.get("managed"):
             note = dim("not managed")
+        safety = entry.get("safety", {})
+        if safety.get("state") in {"critical", "failsafe", "recovery"}:
+            target = safety.get("target_percent")
+            label = safety["state"] if target is None else f'{safety["state"]} target {target:.1f}%'
+            note = f"{label} · {note}" if note else label
         health = entry.get("health", {})
         if health.get("state") in {"pending", "progressing", "tracking", "mismatch", "unavailable", "restoring"}:
             detail = health.get("reason") or health["state"]
@@ -167,6 +172,12 @@ def cmd_status(client, args) -> int:
             note,
         ])
     print(table(rows, ["control", "applied", "", "commanded", "hardware", "fan", "note"]))
+
+    if status.get("watchdogs"):
+        print(bold("\nWatchdogs"))
+        for device, watchdog in status["watchdogs"].items():
+            detail = watchdog.get("fault") or watchdog.get("degraded") or watchdog.get("decision", "")
+            print(f"  {device}  {detail}")
 
     print(bold("\nTemperatures"))
     rows = []
