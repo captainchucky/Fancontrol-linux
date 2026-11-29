@@ -66,6 +66,7 @@ class NvidiaPwmOutput(PwmOutput):
     _acquired: bool = False
     _saved_policy: int | None = None
     _saved_target: int | None = None
+    _submitted_percent: int | None = field(default=None, init=False)
     _verify_on_submit: bool = field(default=False, init=False)
 
     @property
@@ -176,6 +177,7 @@ class NvidiaPwmOutput(PwmOutput):
         except NvmlError as exc:
             raise OSError(f"cannot restore NVIDIA fan settings on {self.id}: {exc}") from exc
         self._after_restore()
+        self._submitted_percent = None
         self._acquired = False
 
     def set_percent(self, percent: float) -> None:
@@ -198,8 +200,14 @@ class NvidiaPwmOutput(PwmOutput):
                 log.warning("%s: %s", self.id, self.refusal)
                 raise OSError(self.refusal) from exc
             raise OSError(str(exc)) from exc
+        self._submitted_percent = value
         if self._verify_on_submit:
             self._verify_manual_policy()
+
+    def control_health(self) -> dict:
+        return {"state": "unsupported", "commanded_percent": self._submitted_percent,
+                "ownership": ("restoration_pending" if self.restore_pending
+                              else "manual" if self.acquired else "unowned")}
 
     def to_dict(self) -> dict:
         data = super().to_dict()

@@ -52,6 +52,7 @@ class Watchdogs:
             if interface is not lease.interface:
                 self.fault(key, "ambiguous device identity")
             lease.outputs.append(output)
+            output.clock = self.clock
             output.watchdog_check = lambda key=key: self.check(key)
             output.watchdog_fault = lambda reason, key=key: self.fault(key, reason)
         for lease in self.devices.values():
@@ -185,8 +186,13 @@ class Watchdogs:
             if lease.duration and not lease.fault:
                 lease.degraded = "control iteration failed; renewal withheld"
 
+    def feedback_observations(self) -> dict[str, int]:
+        return {output.id: output.feedback_observations for lease in self.devices.values()
+                for output in lease.outputs}
+
     def finish_tick(
-        self, controls, started: float, interval: float, required_tachs: set[str], *, critical: bool
+        self, controls, started: float, interval: float, required_tachs: set[str],
+        prior_observations: dict[str, int], *, critical: bool
     ) -> None:
         self.preflight()
         for key, lease in self.devices.items():
@@ -203,17 +209,28 @@ class Watchdogs:
                 device_ids = {output.id for output in lease.outputs}
                 entries = [e for e in controls.values() if e["output_id"] in device_ids]
                 active = [e for e in entries if e["output_id"] in held_ids]
+                feedback_errors = []
+                for output in held:
+                    health = output.control_health()
+                    sampled_at = health.get("sampled_at_monotonic")
+                    if (sampled_at is None or sampled_at < started
+                            or output.feedback_observations == prior_observations.get(output.id)):
+                        feedback_errors.append(f"{output.id}: no PWM observation in this control iteration")
+                    elif not health["healthy"]:
+                        feedback_errors.append(f"{output.id}: {health['reason'] or 'PWM feedback not verified'}")
                 if (len(active) != len(held)
                         or any(e["error"] and not e.get("command_accepted") for e in entries)
+                        or feedback_errors
                         or not _valid_interval(lease.duration, interval)
                         or self.clock() - started > lease.duration / 4
                         or any(not e.get("command_accepted") or e["stalled"]
-                               or e["hardware_percent"] is None
+                               or not e["health"].get("healthy", False)
                                or (e["id"] in required_tachs and e["rpm"] is None)
                                or ((critical or e["error"]) and (e["applied_percent"] <= 0
                                    or e["applied_percent"] < e["requested_percent"]))
                                for e in active)):
-                    lease.degraded = "waiting for a healthy control iteration; renewal withheld"
+                    lease.degraded = (feedback_errors[0] if feedback_errors else
+                                      "waiting for a healthy control iteration; renewal withheld")
                     continue
                 lease.degraded = ""
                 if self.clock() >= lease.deadline - lease.duration / 2:

@@ -188,6 +188,21 @@ class FanControlService:
         status["calibration"] = {k: dict(v) for k, v in self.calibration.items()}
         status["ownership_errors"] = dict(self._recovery_errors)
         status["watchdogs"] = self._watchdogs.status()
+        status["settling_warnings"] = dict(self.engine.settling_warnings) if self.engine is not None else {}
+        # Refresh age and expiry from the tracker without sampling hardware or
+        # changing the stored engine snapshot.
+        controls = {}
+        for key, entry in status["controls"].items():
+            output = self.registry.controls.get(entry["output_id"])
+            if output is not None and entry.get("managed"):
+                health = output.control_health()
+                if not entry.get("command_accepted"):
+                    health["healthy"] = False
+                    if health["state"] not in ("mismatch", "unavailable", "restoring"):
+                        health.update(state="command_failed", reason=entry["error"])
+                entry = {**entry, "health": health}
+            controls[key] = entry
+        status["controls"] = controls
         for output in self.registry.controls.values():
             if output.restore_pending:
                 status["ownership_errors"].setdefault(output.id, "restoration is incomplete")
@@ -282,6 +297,7 @@ class FanControlService:
             assert self.engine is not None
             started = self._watchdogs.clock()
             self._watchdogs.preflight()
+            prior_observations = self._watchdogs.feedback_observations()
             try:
                 status = self.engine.tick().to_dict()
             except Exception:
@@ -290,7 +306,7 @@ class FanControlService:
             required_tachs = {control.id for control in self.config.controls if control.fan_sensor_id}
             self._watchdogs.finish_tick(
                 status["controls"], started, self.config.settings.update_interval, required_tachs,
-                critical=status["critical"],
+                prior_observations, critical=status["critical"],
             )
             self._watchdogs.idle()
             return self._status_details(status)
@@ -418,6 +434,7 @@ class FanControlService:
                     return self._restoration_result(errors)
                 self.registry.discover()
                 self._recover_outputs()
+                self.engine.configure_outputs()
             if self._held or errors:
                 return self._restoration_result(errors | self._recovery_errors)
             return ok(**self.get_inventory())

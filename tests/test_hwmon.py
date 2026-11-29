@@ -324,19 +324,22 @@ def test_hwmon_allows_a_ramp_and_reports_and_retries_persistent_mismatch(registr
         output.path.write_text(str(raw))
         output.set_percent(80)
     assert writes == [204]
-    assert "resubmitting" not in caplog.text
+    assert not caplog.text
+    assert output.control_health()["state"] == "settled"
 
     output.path.write_text("170")
     now = 41
     output.set_percent(80)
-    now += hwmon.PWM_MISMATCH_GRACE - 1
+    now += output._transition.policy.no_progress_seconds - 1
     output.set_percent(80)
     assert writes == [204]
     now += 1
     output.set_percent(80)
     output.set_percent(80)
     assert writes == [204, 204]
-    assert "readback 170 still differs from command 204" in caplog.text
+    assert "stopped progressing" in caplog.text
+    assert output.control_health()["state"] == "mismatch"
+    assert output.control_health()["retries"] == 1
 
 
 def test_nvidia_repeated_commands_still_reach_nvml(registry):
@@ -421,24 +424,99 @@ def test_safety_reports_unconfirmed_feedback_and_reasserts_on_short_interval(
     output.set_safety_percent(80)
     now = 1
     output.set_safety_percent(80)
-    assert "unconfirmed readback" in caplog.text
-    now += hwmon.SAFETY_PWM_MISMATCH_GRACE - 1
+    interval = (output._transition.policy.feedback_timeout_seconds if feedback is None
+                else output._transition.policy.safety_no_progress_seconds)
+    now = interval - 1
     output.set_safety_percent(80)
     assert writes == [204]
+    now = interval
+    output.set_safety_percent(80)
+    output.set_safety_percent(80)
+    assert len(writes) == 2
+    assert "PWM feedback" in caplog.text
+    now += output._transition.policy.retry_interval_seconds
+    output.set_safety_percent(80)
+    assert len(writes) == 3
+    now += output._transition.policy.maximum_seconds
+    output.set_safety_percent(80)
+    assert len(writes) == 3
+    assert not output.control_health()["healthy"]
 
-    now += 1
+    # A normal call must not cause another reassertion after exhaustion.
+    output.set_percent(80)
+    assert len(writes) == 3
     output.set_safety_percent(80)
-    output.set_safety_percent(80)
-    assert writes == [204, 204]
-    now += hwmon.SAFETY_PWM_MISMATCH_GRACE
-    output.set_safety_percent(80)
-    assert writes == [204, 204, 204]
-    assert caplog.text.count("resubmitting") == 2
+    assert len(writes) == 4
 
-    # Exiting with the same raw target discards the short safety timer.
+
+@pytest.mark.parametrize("reject_corrective", [True, False])
+def test_corrective_retry_budget_and_interval_begin_at_acceptance(registry, monkeypatch, reject_corrective):
+    from fancontrol.core.settling import SettlingPolicy
+    from fancontrol.hw import hwmon
+
+    output = next(iter(registry.controls.values()))
+    now = 0.0
+    output.clock = lambda: now
+    output.configure_settling(SettlingPolicy(no_progress_seconds=4, retry_interval_seconds=5))
+    write = hwmon._write_int
+    calls = []
+
+    def submit(path, raw):
+        nonlocal now
+        if path != output.path:
+            return write(path, raw)
+        calls.append(raw)
+        if len(calls) == 1:
+            return False
+        if len(calls) == 3:
+            if reject_corrective:
+                return False
+            now += 2  # Accepted after two seconds in the write call.
+        return True
+
+    monkeypatch.setattr(hwmon, "_write_int", submit)
+    with pytest.raises(OSError, match="cannot write"):
+        output.set_percent(80)
+    assert output.control_health()["retries"] == 0
     output.set_percent(80)
-    now += hwmon.SAFETY_PWM_MISMATCH_GRACE
+    now = 4
+    if reject_corrective:
+        with pytest.raises(OSError, match="cannot write"):
+            output.set_percent(80)
+        assert output.control_health()["retry_at_monotonic"] is None
+        now = 5
+    else:
+        output.set_percent(80)
+        assert output.control_health()["retry_at_monotonic"] == 11
+        now = 10
+        output.set_percent(80)
+        assert len(calls) == 3
+        now = 11
     output.set_percent(80)
-    assert writes == [204, 204, 204]
-    output.set_safety_percent(80)
-    assert writes == [204, 204, 204, 204]
+    now += 10
+    output.set_percent(80)
+    assert len(calls) == 4
+    assert output.control_health()["retries"] == 2
+
+
+def test_reacquisition_does_not_reuse_previous_feedback_or_command_time(registry, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    output = next(iter(registry.controls.values()))
+    now = 1.0
+    output.clock = lambda: now
+    output.set_percent(40)
+    assert output.control_health()["healthy"]
+    output.release()
+    assert output.control_health()["state"] == "unmanaged"
+
+    original = hwmon._read_int
+    now = 80
+    monkeypatch.setattr(hwmon, "_read_int",
+                        lambda path: None if path == output.path else original(path))
+    output.set_percent(50)
+    health = output.control_health()
+    assert health["commanded_at_monotonic"] == 80
+    assert health["feedback_at_monotonic"] is None
+    assert health["reason"] == "waiting for PWM feedback"
+    assert not health["healthy"]

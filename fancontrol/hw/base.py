@@ -131,6 +131,13 @@ class PwmOutput:
         """Write a duty cycle. Takes manual control if it does not have it."""
         raise NotImplementedError
 
+    def configure_settling(self, policy) -> None:
+        """Apply a convergence policy if the backend supports PWM readback."""
+
+    def control_health(self) -> dict:
+        """Return backend convergence evidence, if available."""
+        return {"state": "unsupported"}
+
     def invalidate_command_cache(self) -> None:
         """Forget a prior command when policy or ownership changes."""
 

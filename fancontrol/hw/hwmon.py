@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from ..core.settling import SettlingPolicy, SettlingTracker
 from .base import DeviceInfo, FanSensor, PwmOutput, TempSensor, sanitize
 
 log = logging.getLogger(__name__)
@@ -36,11 +37,6 @@ ENABLE_MANUAL = 1
 PWM_MAX_RAW = 255
 RESTORE_WAIT = 1.0
 RESTORE_POLL = 0.05
-# Allow asynchronous hardware transitions before warning and reasserting.
-PWM_MISMATCH_GRACE = 45.0
-# Safety commands report missing or mismatched feedback promptly. A shorter
-# retry interval limits time at an unconfirmed duty without writing every tick.
-SAFETY_PWM_MISMATCH_GRACE = 5.0
 
 
 def hwmon_root() -> Path:
@@ -169,10 +165,14 @@ class HwmonPwmOutput(PwmOutput):
     _saved_value: int | None = None
     _acquired: bool = False
     _saved_identity: list | None = None
-    _commanded_raw: int | None = field(default=None, init=False)
+    clock: Callable[[], float] = field(default_factory=lambda: lambda: time.monotonic(), repr=False)
+    feedback_observations: int = field(default=0, init=False)
+    _command_valid: bool = field(default=False, init=False)
     _safety_command: bool = field(default=False, init=False)
-    _mismatch_since: float | None = field(default=None, init=False)
-    _restore_retry_at: float | None = field(default=None, init=False)
+    _transition: SettlingTracker = field(
+        default_factory=lambda: SettlingTracker(SettlingPolicy()), init=False)
+    _restoration: SettlingTracker = field(
+        default_factory=lambda: SettlingTracker(SettlingPolicy(), exact=True), init=False)
 
     @property
     def acquired(self) -> bool:
@@ -220,7 +220,8 @@ class HwmonPwmOutput(PwmOutput):
         ):
             raise OSError(f"invalid or unmatched hwmon recovery record for {self.id}")
         self.invalidate_command_cache()
-        self._restore_retry_at = None
+        self._transition = SettlingTracker(self._transition.policy)
+        self._restoration = SettlingTracker(self._restoration.policy, exact=True)
         self._saved_enable = enable
         self._saved_value = value
         self._saved_identity = identity
@@ -232,7 +233,8 @@ class HwmonPwmOutput(PwmOutput):
         if self._acquired:
             return
         self.invalidate_command_cache()
-        self._restore_retry_at = None
+        self._transition = SettlingTracker(self._transition.policy)
+        self._restoration = SettlingTracker(self._restoration.policy, exact=True)
         self._saved_identity = self._identity()
         self._saved_value = _read_int(self.path)
         if self._saved_value is not None and not 0 <= self._saved_value <= PWM_MAX_RAW:
@@ -285,41 +287,78 @@ class HwmonPwmOutput(PwmOutput):
         if self._saved_enable in (None, ENABLE_MANUAL):
             wait = min(RESTORE_WAIT, max(0.0, deadline - time.monotonic()))
             self._restore_value(self.path, self._saved_value, wait=wait)
-        self._restore_retry_at = None
+        self._restoration = SettlingTracker(self._restoration.policy, exact=True)
         self._after_restore()
+        self._transition = SettlingTracker(self._transition.policy)
         self._acquired = False
         log.info("restored %s to its saved settings", self.id)
 
     def _restore_value(self, path: Path, target: int | None, wait: float = 0.0) -> None:
+        sampled_at = self.clock()
         current = _read_int(path)
+        is_pwm = path == self.path
+        tracker = self._restoration
+        if is_pwm:
+            tracker.observe(current, sampled_at)
+        now = self.clock()
         if current is None or target is None:
             raise OSError(f"cannot read or restore {path}")
         if current == target:
             return
 
-        is_pwm = path == self.path
-        if self._restore_retry_at is None or not is_pwm or time.monotonic() >= self._restore_retry_at:
-            # A mode change can invalidate a previous PWM restoration command.
-            self._restore_retry_at = None
+        corrective = is_pwm and tracker.target == target
+        if not corrective or tracker.can_retry(now):
+            if not is_pwm:
+                self._restoration = SettlingTracker(tracker.policy, exact=True)
+            elif corrective:
+                tracker.record_retry()
             if not _write_int(path, target):
                 raise OSError(f"cannot restore {path} to {target}")
             if is_pwm:
-                self._restore_retry_at = time.monotonic() + PWM_MISMATCH_GRACE
+                accepted_at = self.clock()
+                tracker.accept(target, accepted_at)
+                if corrective:
+                    tracker.retry_accepted(accepted_at)
 
         deadline = time.monotonic() + wait
         while True:
+            sampled_at = self.clock()
             current = _read_int(path)
+            if is_pwm:
+                tracker.observe(current, sampled_at)
             if current == target:
                 return
             remaining = deadline - time.monotonic()
             if current is None or remaining <= 0:
-                raise OSError(f"cannot verify restoration of {path} to {target} (read {current})")
+                detail = f"; {tracker.fault}" if is_pwm and tracker.fault else ""
+                raise OSError(f"cannot verify restoration of {path} to {target} (read {current}){detail}")
             time.sleep(min(RESTORE_POLL, remaining))
 
+    def configure_settling(self, policy: SettlingPolicy) -> None:
+        self._transition.policy = policy
+        self._restoration.policy = policy
+
+    def control_health(self) -> dict:
+        tracker = self._restoration if self._restore_pending else self._transition
+        result = tracker.status(self.clock())
+        result["ownership"] = ("restoration_pending" if self._restore_pending
+                               else "unowned" if not self._acquired
+                               else "unverified_manual" if self.enable_path is None else "manual")
+        if self._restore_pending:
+            result["healthy"] = False
+            result["state"] = "restoring"
+            result["reason"] = tracker.fault or "waiting for verified restoration"
+            # The saved firmware target is a restoration goal, not an active
+            # control command.
+            result["commanded_percent"] = None
+            result["commanded_at_monotonic"] = None
+        elif not self._acquired:
+            result["state"] = "unmanaged"
+        return result
+
     def invalidate_command_cache(self) -> None:
-        self._commanded_raw = None
+        self._command_valid = False
         self._safety_command = False
-        self._mismatch_since = None
 
     def set_safety_percent(self, percent: float) -> None:
         self._set_percent(percent, safety=True)
@@ -331,44 +370,60 @@ class HwmonPwmOutput(PwmOutput):
         self.acquire()
         raw = int(round(max(0.0, min(100.0, percent)) / 100.0 * PWM_MAX_RAW))
         if self.watchdog_check is not None:
-            self.watchdog_check()
+            try:
+                self.watchdog_check()
+            except OSError:
+                self.invalidate_command_cache()
+                self._restore_pending = True
+                raise
         self._check_identity()
         if self.enable_path is not None and _read_int(self.enable_path) != ENABLE_MANUAL:
             self.invalidate_command_cache()
             self._restore_pending = True
             raise OSError(f"cannot verify continued manual mode on {self.enable_path}")
 
-        if not safety and self._safety_command:
-            # Keep the accepted duty on exit, but start a new normal feedback
-            # interval. A subsequent safety entry must submit again.
+        tracker = self._transition
+        previous_fault = tracker.fault
+        tracker.safety = safety
+        self._sample_transition(tracker)
+        now = self.clock()
+        same_target = raw == tracker.target
+        safety_entry = safety and not self._safety_command
+        if not safety:
             self._safety_command = False
-            self._mismatch_since = None
-
-        mismatch_since = None
-        if raw == self._commanded_raw and safety == self._safety_command:
-            current = _read_int(self.path)
-            if current == raw:
-                self._mismatch_since = None
+        if tracker.fault and tracker.fault != previous_fault:
+            log.warning("%s: %s (PWM readback %s, accepted command %s)",
+                        self.id, tracker.fault, tracker.feedback, tracker.target)
+            previous_fault = tracker.fault
+        corrective = same_target and not safety_entry and bool(tracker.fault)
+        if corrective:
+            if not tracker.can_retry(now):
+                if not self._command_valid and tracker.retries >= tracker.policy.retry_limit:
+                    raise OSError(f"{tracker.fault}; PWM retry limit reached")
                 return
-            now = time.monotonic()
-            if self._mismatch_since is None:
-                self._mismatch_since = now
-                if safety:
-                    log.warning("%s: safety PWM command %d has unconfirmed readback %s",
-                                self.id, raw, current)
-            grace = SAFETY_PWM_MISMATCH_GRACE if safety else PWM_MISMATCH_GRACE
-            if now - self._mismatch_since < grace:
-                return
-            log.warning("%s: PWM readback %s still differs from command %d; resubmitting",
-                        self.id, current, raw)
-            mismatch_since = now
+            tracker.record_retry()
+        elif same_target and not safety_entry and self._command_valid:
+            return
 
-        self.invalidate_command_cache()
+        self._command_valid = False
         if not _write_int(self.path, raw):
             raise OSError(f"cannot write {self.path}")
-        self._commanded_raw = raw
+        self._command_valid = True
         self._safety_command = safety
-        self._mismatch_since = mismatch_since
+        accepted_at = self.clock()
+        tracker.accept(raw, accepted_at, safety=safety)
+        if corrective:
+            tracker.retry_accepted(accepted_at)
+        self._sample_transition(tracker)
+        if tracker.fault and tracker.fault != previous_fault:
+            log.warning("%s: %s", self.id, tracker.fault)
+
+    def _sample_transition(self, tracker: SettlingTracker) -> None:
+        # The driver may sample near the beginning of a slow read.
+        sampled_at = self.clock()
+        tracker.observe(_read_int(self.path), sampled_at)
+        if tracker.target is not None:
+            self.feedback_observations += 1
 
     def in_firmware_mode(self) -> bool:
         return self.enable_path is not None and _read_int(self.enable_path) == 2
@@ -390,7 +445,8 @@ class HwmonPwmOutput(PwmOutput):
 
     def finish_watchdog_recovery(self) -> None:
         self.invalidate_command_cache()
-        self._restore_retry_at = None
+        self._transition = SettlingTracker(self._transition.policy)
+        self._restoration = SettlingTracker(self._restoration.policy, exact=True)
         self._restore_pending = self._acquired = False
 
     def _check_identity(self) -> None:
@@ -399,11 +455,12 @@ class HwmonPwmOutput(PwmOutput):
                 return
         except OSError:
             self.invalidate_command_cache()
-            self._restore_retry_at = None
+            self._restoration = SettlingTracker(self._restoration.policy, exact=True)
             self._restore_pending = True
             raise
         self.invalidate_command_cache()
-        self._restore_retry_at = None
+        self._transition = SettlingTracker(self._transition.policy)
+        self._restoration = SettlingTracker(self._restoration.policy, exact=True)
         self._restore_pending = True
         raise OSError(f"{self.id} no longer identifies the acquired output")
 

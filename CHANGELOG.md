@@ -2,6 +2,8 @@
 
 ## Unreleased (1.2.0)
 
+* Track requested, commanded and measured PWM separately, with configurable
+  settling, bounded retries, and feedback-aware watchdog health.
 * Add opt-in device-level kernel watchdog protection for supported hwmon
   drivers, with health-gated renewal and explicit fault recovery.
 * Suppress duplicate hwmon PWM writes while checking ownership and watching

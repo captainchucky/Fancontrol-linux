@@ -459,6 +459,17 @@ class ControlCard(QFrame):
     # live values
 
     def update_status(self, entry: dict, temperatures: dict | None = None) -> None:
+        health = entry.get("health", {})
+        command = entry.get("commanded_percent")
+        feedback = health.get("feedback_percent", entry.get("hardware_percent"))
+        values = []
+        if command is not None:
+            values.append(tr("Commanded PWM: {percent}%", percent=f"{command:.1f}"))
+        if feedback is not None:
+            values.append(tr("Hardware PWM: {percent}%", percent=f"{feedback:.1f}"))
+        if health.get("reason"):
+            values.append(health["reason"])
+        self.reading.setToolTip("\n".join(values))
         percent = entry.get("applied_percent")
         if percent is None:
             percent = 0.0
@@ -480,6 +491,11 @@ class ControlCard(QFrame):
             note, colour = tr("Calibrating — the curve is standing down."), "#f67400"
         elif entry.get("error"):
             note, colour = entry["error"], "#da4453"
+        elif health.get("state") in {"mismatch", "unavailable", "restoring"}:
+            note = tr("Fan output could not be verified.")
+            colour = "#da4453"
+        elif health.get("state") in {"pending", "progressing", "tracking"}:
+            note, colour = tr("Waiting for the fan output to settle."), "#f67400"
         elif entry.get("stalled"):
             note = tr("Reads 0 rpm while being driven — raise the minimum or the start speed.")
             colour = "#da4453"

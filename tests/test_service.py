@@ -16,7 +16,13 @@ def service(registry, tmp_path):
     svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
     svc.calibration_settle = 0.01
     svc.start()
-    return svc
+    yield svc
+    # Calibration runs on a worker. Keep its backend operations inside the
+    # test that started it, particularly around global hwmon fault injection.
+    if svc._calibration_thread is not None:
+        svc.stop()
+        svc._calibration_thread.join(timeout=2)
+        assert not svc._calibration_thread.is_alive()
 
 
 def test_start_bootstraps_and_writes_a_config(service, tmp_path):
@@ -889,7 +895,7 @@ def test_manual_restoration_waits_without_losing_journal(service, monkeypatch, f
     assert service._state_path.read_bytes() == record
     assert output.restore_pending
 
-    now += hwmon.PWM_MISMATCH_GRACE
+    now += output._restoration.policy.no_progress_seconds
     with pytest.raises(OSError, match="cannot verify"):
         output.release_before(now)
     assert len(writes) == (3 if first_write_fails else 2)
@@ -897,4 +903,76 @@ def test_manual_restoration_waits_without_losing_journal(service, monkeypatch, f
     output.path.write_text("90")
     output.release_before(now)
     assert not output.acquired
+    assert not service._state_path.exists()
+
+
+def test_manual_restore_requires_exact_raw_even_with_active_command_tolerance(service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    output.enable_path.write_text("1")
+    output.path.write_text("90")
+    output.set_percent(60)
+    write = hwmon._write_int
+
+    def echo_with_offset(path, raw):
+        return write(path, raw + 1 if path == output.path else raw)
+
+    monkeypatch.setattr(hwmon, "_write_int", echo_with_offset)
+    with pytest.raises(OSError, match="cannot verify"):
+        output.release_before(hwmon.time.monotonic())
+    assert output.path.read_text().strip() == "91"
+    assert output.id in json.loads(service._state_path.read_text())
+    assert output.control_health()["state"] == "restoring"
+    output.path.write_text("90")
+    output.release_before(hwmon.time.monotonic())
+    assert not service._state_path.exists()
+
+
+def test_settling_warnings_are_visible_without_rewriting_policy(service, caplog):
+    data = service.get_config()
+    data["settings"]["settling"] = {"fall_percent_per_second": 0.2, "tolerance_raw": 2}
+    assert service.set_config(data, save=False)["ok"]
+    output_id = next(iter(service.registry.controls))
+    warnings = service.get_status()["settling_warnings"][output_id]
+    assert any("PWM fall" in warning for warning in warnings)
+    assert "PWM fall" in caplog.text
+    assert service.get_config()["settings"]["settling"] == data["settings"]["settling"]
+
+
+def test_rejected_manual_restore_reassertion_retries_before_cooldown(service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    output.enable_path.write_text("1")
+    output.path.write_text("90")
+    now = 0.0
+    output.clock = lambda: now
+    output.set_percent(60)
+    writes = []
+
+    def delayed(path, raw):
+        assert path == output.path
+        writes.append(raw)
+        return len(writes) != 2
+
+    monkeypatch.setattr(hwmon, "_write_int", delayed)
+    with pytest.raises(OSError, match="cannot verify"):
+        output.release_before(hwmon.time.monotonic())
+    now = 12.0
+    with pytest.raises(OSError, match="cannot restore"):
+        output.release_before(hwmon.time.monotonic())
+    assert output.control_health()["retry_at_monotonic"] is None
+    now = 13.0
+    with pytest.raises(OSError, match="cannot verify"):
+        output.release_before(hwmon.time.monotonic())
+    assert writes == [90, 90, 90]
+    assert output.control_health()["retry_at_monotonic"] == 18
+    assert output.id in json.loads(service._state_path.read_text())
+    now = 30.0
+    with pytest.raises(OSError, match="cannot verify"):
+        output.release_before(hwmon.time.monotonic())
+    assert len(writes) == 3
+    output.path.write_text("90")
+    output.release_before(hwmon.time.monotonic())
     assert not service._state_path.exists()

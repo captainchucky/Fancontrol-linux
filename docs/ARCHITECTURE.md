@@ -88,31 +88,76 @@ One `ControlEngine.tick()`:
    * limit how fast the value may change, unless we are mid spin-up.
 5. Write it, then check whether the tachometer agrees that the fan is moving.
 
-### PWM command submission
+### PWM submission and convergence
 
-Hwmon remembers the last successfully submitted raw PWM. Requests that round to
-that same value can reuse the command while the output identity and any manual
-mode attribute still match. Acquisition, release, configuration changes and
-write failures clear the command cache. Rediscovery creates a fresh output.
-Entering critical-temperature or curve-failsafe control submits immediately,
-even at the previously accepted raw duty. Sustained safety control reuses
-unchanged successful commands. A new raw target or failed write is eligible
-for immediate submission. Leaving safety control clears the safety interval
-and retains the accepted duty for normal control. NVIDIA continues to submit
-each command.
+The engine keeps the requested value, the shaped value, the last accepted
+backend command and independent hardware readback. JSON keeps the existing
+`applied_percent` and `hardware_percent` fields. The former is the accepted
+shaped value and the latter is the pre-command hardware sample. Additive
+`shaped_percent`, `commanded_percent` and `health` fields expose the actual
+normalized command, latest sample, monotonic times, mismatch, retry count
+and reason. The CLI shows command and hardware columns and the GUI adds
+settling notes and a PWM tooltip.
 
-The status fields retain their meanings. Requested duty comes from the
-control policy, applied duty is the shaped percentage accepted by the backend,
-and hardware duty is sampled separately. When a duplicate command still has
-different or unavailable readback after 45 seconds of observed mismatch,
-hwmon logs it and reasserts the normal target. For safety commands, hwmon
-warns on the first observed mismatch and retries after five seconds of
-continued mismatch. These intervals use monotonic time and are evaluated
-on duplicate requests. Matching readback clears the interval and an accepted
-retry starts a new interval. The shorter safety interval prioritizes prompt
-reassertion when feedback is unconfirmed while avoiding a write every tick.
-It can reassert during a normal slow hardware ramp. Adaptive settling and
-safety shaping are separate work.
+Hwmon normalizes commands to raw 0–255. It preserves deduplication, checks
+identity and manual mode before reuse, and submits on entry to safety even
+if its target matches a previous normal command. NVIDIA keeps its existing
+submission and recovery behavior and reports convergence as unsupported.
+A successful write is evidence of acceptance. Measured PWM is separate.
+
+`settings.settling` supplies global defaults and `settings.settling_overrides`
+maps output IDs to policy overrides. Both may be omitted. Tunables and defaults:
+
+| Key | Default |
+| --- | ---: |
+| `rise_percent_per_second` / `fall_percent_per_second` | 1 / 1 |
+| `tolerance_raw` | 1 |
+| `minimum_seconds` / `maximum_seconds` | 4 / 60 |
+| `no_progress_seconds` / `safety_no_progress_seconds` | 12 / 5 |
+| `feedback_timeout_seconds` | 3 |
+| `retry_limit` / `retry_interval_seconds` | 2 / 5 |
+
+The deadline derives from the measured PWM gap and selected directional rate
+plus a base interval. An unresolved episode has a fixed ceiling from the first mismatch, or
+from command acceptance when the initial observation is delayed. Retargeting
+can extend the adaptive deadline only within that ceiling. It does not reset
+the no-progress timer. A continuously varying target can remain healthy past
+the ceiling while recent, meaningful hardware movement aligns with changes
+in the command and readback remains within the tracking band
+(`max(4, 3 * tolerance_raw + 1)` raw counts). This evidence expires at the
+applicable no-progress interval and never extends the original deadline.
+A stationary or out-of-band sample cannot sustain tracking. Meaningful movement must exceed the configured noise band. Moving
+away, stalling, hitting the deadline, or prolonged missing feedback
+marks the episode unhealthy. A short read failure can use recent feedback,
+but surfaces as unavailable. The freshness limit also applies when there
+has been no new observation. A first accepted command starts its own feedback
+allowance, and observations before that command are ignored. It must receive
+valid feedback before it can be healthy. Samples are timestamped at the
+start of a read, so a blocked read does not make old data look recent.
+Status queries recalculate freshness without sampling or writing hardware.
+
+The engine reports configuration warnings in logs and `settling_warnings`
+when the polling interval or the estimated travel of a meaningful raw step
+can outlast the configured feedback or no-progress window. Warnings use both
+directional rates and account for quantization and tolerance. Values remain
+as configured.
+
+An unchanged failed transition has a bounded reassertion budget. Each
+corrective attempt consumes one slot. A rejected reassertion can retry on
+the next eligible tick within that budget. The cooldown starts only after a
+successful corrective write returns. Rejected initial submissions are
+immediately retryable outside the corrective budget. New targets
+and safety entry are still submitted. Neither submission nor reassertion
+clears the episode. Recovery needs measured movement into tolerance or
+a stable matching result. After retargeting, unchanged readback must
+remain matched to the same raw target for the no-progress interval so a
+target sweeping past a stuck sample cannot clear the fault.
+
+RPM is supplementary. PWM convergence does not depend on RPM. For hwmon,
+the existing tachometer stall debounce runs only when PWM is settled.
+An intentional zero duty or missing tachometer reading does not produce
+a mechanical stall alert. Driver-cached values can obscure physical
+behavior. The model does not prove cooling or replace calibration.
 
 ### What happens when things go wrong
 
@@ -138,10 +183,11 @@ For hwmon, acquisition verifies manual mode and restoration verifies the saved
 mode. When the original mode was manual or no enable attribute exists,
 restoration also waits briefly for the original raw PWM. Slow hardware can
 exceed the one-second wait per output. Shutdown limits the total software
-polling budget to six seconds. When a restoration PWM write is accepted,
-subsequent attempts in the same process continue verifying it and defer
-resubmission for up to 45 seconds. The journal remains until matching readback
-and successful record removal. Failed writes remain immediately retryable.
+polling budget to six seconds. Accepted manual restoration targets use a
+separate convergence episode and reassertion budget. Restoration still requires
+an exact raw match and retains its journal record until verification and
+successful record removal. Failed initial writes remain immediately retryable.
+Restoring a firmware mode verifies the mode without requiring PWM convergence.
 Driver calls can block independently. NVIDIA
 uses policy and manual target readback when the driver exposes it. Older drivers
 without policy readback retain NVML's default-fan restoration behavior.
@@ -207,8 +253,11 @@ iteration takes longer than a quarter of the lease. For example, at a
 one-second update interval a 30-second lease targets renewal from 15 seconds
 and leaves a 7.5-second reserve. A healthy iteration completes under this
 budget, verifies device and manual ownership, and returns accepted or
-deduplicated commands with readable PWM, plus readable tachometers where
-assigned and no detected stall. Critical temperature or a temperature
+deduplicated commands whose feedback is healthy under the bounded settling
+policy. Renewal checks the current backend health again and requires a
+new PWM observation from this iteration, even for an unchanged command. It
+also requires readable tachometers where assigned and no detected stall. A progressing transition can renew. Persistent divergence or missing
+feedback blocks renewals and can lead to the existing watchdog latch. Critical temperature or a temperature
 evaluation error permits renewal only if the nonzero safety target was
 accepted at its requested duty. A capped or slewing safety command may
 withhold renewal. The absence of

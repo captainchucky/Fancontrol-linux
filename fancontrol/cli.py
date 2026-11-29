@@ -146,18 +146,27 @@ def cmd_status(client, args) -> int:
             note = yellow("spinning up")
         elif not entry.get("managed"):
             note = dim("not managed")
+        health = entry.get("health", {})
+        if health.get("state") in {"pending", "progressing", "tracking", "mismatch", "unavailable", "restoring"}:
+            detail = health.get("reason") or health["state"]
+            note = f"{note} · {detail}" if note else detail
         if not entry.get("available", True) and not entry.get("enabled"):
             note = dim("no matching hardware on this machine")
+        hardware = entry.get("hardware_percent")
+        if entry.get("managed"):
+            hardware = health.get("feedback_percent", hardware)
         rows.append([
             names.get(control_id, control_id),
             f"{percent:5.1f}%",
             bar(percent),
+            "-" if entry.get("commanded_percent") is None else f'{entry["commanded_percent"]:.1f}%',
+            "-" if hardware is None else f"{hardware:.1f}%",
             # A fan with no tachometer reads None; one that is standing still
             # reads zero, and the two mean very different things.
             "-" if rpm is None else f"{int(rpm)} rpm",
             note,
         ])
-    print(table(rows, ["control", "speed", "", "fan", "note"]))
+    print(table(rows, ["control", "applied", "", "commanded", "hardware", "fan", "note"]))
 
     print(bold("\nTemperatures"))
     rows = []

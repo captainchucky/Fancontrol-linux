@@ -566,3 +566,100 @@ def test_foreign_watchdog_found_during_opt_out_remains_latched_after_restart(mac
     calls = list(fake.calls)
     assert service.tick()["watchdogs"][key]["fault"]
     assert fake.calls == calls
+
+
+def test_watchdog_renews_during_measured_progress_but_stuck_pwm_loses_protection(machine, monkeypatch):
+    fake, start, journal = machine
+    service = start()
+    first, second = enable(service)
+    for control in service.config.controls:
+        if control.enabled:
+            control.manual_percent = 80
+            control.fan_sensor_id = ""
+    first.clock = second.clock = lambda: fake.now
+    path = first.watchdog.path
+    device = service._watchdogs.key(first)
+
+    def delayed_write(attr, duty):
+        if attr == first.path:
+            fake.calls.append((attr, duty))
+            return True
+        return fake.write(attr, duty)
+
+    monkeypatch.setattr(hwmon, "_write_int", delayed_write)
+    first_status = service.tick()["controls"]
+    entry = next(e for e in first_status.values() if e["output_id"] == first.id)
+    assert entry["commanded_percent"] == 80
+    assert entry["hardware_percent"] != 80
+    assert entry["health"]["state"] == "pending"
+    for tick in range(1, 26):
+        fake.advance(1)
+        if tick <= 8:
+            first.path.write_text(str(128 + tick * 5))
+        status = service.tick()
+        if tick == 6:
+            assert fake.writes(path) == [12, 12]
+            assert not status["watchdogs"][device]["degraded"]
+        elif tick == 20:
+            assert "stopped progressing" in status["watchdogs"][device]["degraded"]
+        elif tick == 24:
+            assert fake.writes(path) == [12] * 4
+    fake.advance(6)
+    assert path.read_text().strip() == "0"
+    assert first.enable_path.read_text().strip() == "2"
+    calls = list(fake.calls)
+    assert service.tick()["watchdogs"][device]["fault"]
+    assert fake.calls == calls
+    assert device in json.loads(journal.read_text())
+
+
+@pytest.mark.parametrize("scenario", ["slow-read", "skipped-output", "skipped-at-same-time"])
+def test_watchdog_checks_fresh_sampling_at_renewal_boundary(machine, monkeypatch, scenario):
+    from fancontrol.core.settling import SettlingPolicy
+
+    fake, start, _ = machine
+    service = start()
+    first, second = enable(service)
+    dev = service._watchdogs.key(first)
+    path = first.watchdog.path
+    service.tick()
+    fake.advance(6)
+    if scenario.startswith("skipped"):
+        if scenario == "skipped-at-same-time":
+            second.set_percent(40)
+        # Fabricate a full engine result while failing to execute one output
+        # update. Its old sample is still within the configured freshness limit.
+        second.configure_settling(SettlingPolicy(feedback_timeout_seconds=10))
+        monkeypatch.setattr(second, "set_percent", lambda _: None)
+    else:
+        # A read that started before the age limit can complete after it.
+        first.configure_settling(SettlingPolicy(feedback_timeout_seconds=0.5))
+        read = hwmon._read_int
+
+        def delayed(attr):
+            value = read(attr)
+            if attr == first.path:
+                fake.advance(0.75)
+            return value
+
+        monkeypatch.setattr(hwmon, "_read_int", delayed)
+    watch = service.tick()["watchdogs"][dev]
+    assert fake.writes(path) == [12]
+    assert ("no PWM observation" if scenario.startswith("skipped") else "stale") in watch["degraded"]
+
+
+def test_stale_status_refreshes_health_without_sampling_or_changing_snapshot(machine, monkeypatch):
+    fake, start, _ = machine
+    service = start()
+    first, _ = enable(service)
+    status = service.tick()
+    control_id = next(key for key, val in status["controls"].items() if val["output_id"] == first.id)
+    assert status["controls"][control_id]["health"]["healthy"]
+    observation_count = first.feedback_observations
+    fake.advance(4)
+    later = service.get_status()["controls"][control_id]["health"]
+    assert not later["healthy"]
+    assert later["feedback_age_seconds"] == 4
+    assert later["feedback_percent"] is None
+    assert status["controls"][control_id]["health"]["healthy"]
+    assert first.feedback_observations == observation_count

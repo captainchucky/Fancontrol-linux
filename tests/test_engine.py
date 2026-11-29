@@ -351,3 +351,39 @@ def test_safety_entry_and_reentry_submit_same_raw_target_once(registry, monkeypa
     engine.tick()
     engine.tick()
     assert writes == [128, 128, 128]
+
+
+@pytest.mark.parametrize("rpm", [0, None])
+def test_intentional_zero_and_unavailable_rpm_are_not_stalls(registry, rpm):
+    config, output_id, _ = build(registry, allow_stop=True, manual_percent=0,
+                                 curve_id="", step_down=0)
+    fan = next(iter(registry.fans.values()))
+    config.controls[0].fan_sensor_id = fan.id
+    fan.path.write_text("unavailable" if rpm is None else "0")
+    engine = ControlEngine(registry, config)
+    for _ in range(STALL_TICKS + 1):
+        entry = engine.tick().controls["control"]
+    assert entry["health"]["state"] == "settled"
+    assert entry["commanded_percent"] == 0
+    assert entry["rpm"] == rpm
+    assert not entry["stalled"]
+
+
+def test_zero_rpm_during_unconfirmed_pwm_is_not_a_mechanical_stall(registry, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    config, output_id, _ = build(registry, manual_percent=80, curve_id="")
+    output = registry.controls[output_id]
+    fan = next(iter(registry.fans.values()))
+    config.controls[0].fan_sensor_id = fan.id
+    fan.path.write_text("0")
+    output.clock = lambda: 0.0
+    write = hwmon._write_int
+    monkeypatch.setattr(hwmon, "_write_int",
+                        lambda path, raw: True if path == output.path else write(path, raw))
+    engine = ControlEngine(registry, config)
+    for _ in range(STALL_TICKS + 1):
+        entry = engine.tick().controls["control"]
+    assert entry["rpm"] == 0
+    assert entry["health"]["state"] == "pending"
+    assert not entry["stalled"]

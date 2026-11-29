@@ -260,6 +260,10 @@ notes for the supported interface, configuration and fault recovery.
 
 [Watchdog architecture](docs/ARCHITECTURE.md#optional-kernel-watchdog)
 
+The status view distinguishes commanded PWM from hardware feedback and shows
+when control is still settling or could not be verified. Settling can be
+configured globally or per output.
+
 ## Importing from FanControl on Windows
 
 ```bash

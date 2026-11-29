@@ -88,6 +88,21 @@ class ControlEngine:
         #: driving them directly - currently only the calibration routine.
         self.paused: set[str] = set()
 
+        self.configure_outputs()
+
+    def configure_outputs(self) -> None:
+        self.settling_warnings: dict[str, list[str]] = {}
+        for output in self.registry.controls.values():
+            policy = self.config.settings.settling_policy(output.id)
+            output.configure_settling(policy)
+            if output.control_health()["state"] == "unsupported":
+                continue
+            warnings = policy.compatibility_warnings(self.config.settings.update_interval)
+            if warnings:
+                self.settling_warnings[output.id] = warnings
+                for warning in warnings:
+                    log.warning("%s: %s", output.id, warning)
+
     # ------------------------------------------------------------------
     # configuration
 
@@ -101,6 +116,7 @@ class ControlEngine:
         for output in self.registry.controls.values():
             output.invalidate_command_cache()
         self.config = config
+        self.configure_outputs()
         self.evaluator.reconfigure(config)
         alive = {c.id for c in config.controls}
         self.runtime = {k: v for k, v in self.runtime.items() if k in alive}
@@ -291,6 +307,9 @@ class ControlEngine:
             "kicking": False,
             "paused": False,
             "with_firmware": False,
+            "shaped_percent": None,
+            "commanded_percent": None,
+            "health": {"state": "unmanaged", "ownership": "unowned"},
         }
 
         if output is None:
@@ -300,6 +319,8 @@ class ControlEngine:
             if control.enabled:
                 rt.last_error = f"output {control.output_id!r} was not found"
                 entry["error"] = rt.last_error
+                entry["health"] = {"state": "unavailable", "ownership": "unowned",
+                                   "reason": rt.last_error}
             entry["requested_percent"] = 0.0
             entry["applied_percent"] = 0.0
             entry["hardware_percent"] = None
@@ -318,11 +339,13 @@ class ControlEngine:
                 error = self.registry.release_all((output.id,)).get(output.id)
                 if error:
                     entry["error"] = error
+            entry["health"] = output.control_health()
             entry["requested_percent"] = 0.0
             entry["applied_percent"] = entry["hardware_percent"] or 0.0
             return entry
 
         if self._leave_to_firmware(control, rt, output, critical, entry):
+            entry["health"] = output.control_health()
             return entry
 
         requested, error = self._target_percent(control, curve_values, curve_errors)
@@ -331,6 +354,7 @@ class ControlEngine:
         rt.requested_percent = requested
 
         shaped = self._shape(control, output, rt, requested, dt, now)
+        entry["shaped_percent"] = round(shaped, 2)
 
         try:
             if critical or error:
@@ -344,7 +368,21 @@ class ControlEngine:
             rt.last_error = str(exc)
             log.warning("cannot drive %s: %s", control.output_id, exc)
 
-        self._update_stall(control, rt, fans, shaped)
+        health = output.control_health()
+        if not entry.get("command_accepted"):
+            health["healthy"] = False
+            if health["state"] not in ("mismatch", "unavailable", "restoring"):
+                health.update(state="command_failed", reason=rt.last_error)
+        entry["health"] = health
+        entry["commanded_percent"] = health.get(
+            "commanded_percent", rt.applied_percent if "command_accepted" in entry else None
+        )
+        if entry.get("command_accepted") and health["state"] in ("settled", "unsupported"):
+            duty = entry["commanded_percent"]
+            self._update_stall(control, rt, fans, shaped if duty is None else duty)
+        else:
+            rt.stall_ticks = 0
+            rt.stalled = False
 
         entry.update(
             {

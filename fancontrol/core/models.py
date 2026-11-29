@@ -20,6 +20,8 @@ from dataclasses import dataclass, field, asdict
 from enum import Enum
 from typing import Any, Iterable
 
+from .settling import SettlingPolicy
+
 
 def new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
@@ -336,6 +338,8 @@ class Settings:
     update_interval: float = 1.0
     #: Opt in to the device-level hwmon watchdog on recognized drivers.
     watchdog_seconds: int = 0
+    settling: dict[str, Any] = field(default_factory=dict)
+    settling_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: Above this temperature every managed fan is forced to 100%.
     critical_temperature: float = 90.0
     #: Percentage used when a sensor a curve depends on is unavailable.
@@ -345,6 +349,14 @@ class Settings:
     #: Master switch; when false the daemon keeps reading sensors but does not
     #: write any PWM value.
     control_enabled: bool = True
+
+    def settling_policy(self, output_id: str = "") -> SettlingPolicy:
+        if not isinstance(self.settling_overrides, dict):
+            raise ValueError("settling_overrides must be an object keyed by output ID")
+        override = self.settling_overrides.get(output_id, {})
+        if not isinstance(self.settling, dict) or not isinstance(override, dict):
+            raise ValueError("settling settings and overrides must be objects")
+        return SettlingPolicy.from_dict({**self.settling, **override})
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -417,6 +429,12 @@ def validate(config: Config) -> list[str]:
     seconds = config.settings.watchdog_seconds
     if type(seconds) is not int or (seconds != 0 and not 10 <= seconds <= 300):
         problems.append("watchdog_seconds must be 0 (disabled) or an integer from 10 to 300")
+    try:
+        config.settings.settling_policy()
+        for output_id in config.settings.settling_overrides:
+            config.settings.settling_policy(output_id)
+    except ValueError as exc:
+        problems.append(str(exc))
     curve_ids = {c.id for c in config.curves}
     control_ids = {c.id for c in config.controls}
 
