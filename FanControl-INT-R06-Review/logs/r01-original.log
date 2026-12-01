@@ -1,0 +1,12 @@
++ /tmp/fancontrol-wp1-venv/bin/python -m pytest -vv -ra --tb=long --junitxml=/home/stuart/Fancontrol-linux/FanControl-INT-R06-Review/logs/r01-original.xml /home/stuart/Fancontrol-linux/FanControl-INT-R06-Review/test_fault_probes.py -k test_zero_lease_restart_restores_jupiter_like_output
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 9 items / 8 deselected / 1 selected
+
+FanControl-INT-R06-Review/test_fault_probes.py::test_zero_lease_restart_restores_jupiter_like_output PASSED [100%]
+
+- generated xml file: /home/stuart/Fancontrol-linux/FanControl-INT-R06-Review/logs/r01-original.xml -
+======================= 1 passed, 8 deselected in 0.06s ========================

@@ -1,0 +1,9 @@
+# INT-R01 fault persistence follow-up
+
+The regression simulated an active zero-lease output, a foreign timeout of 60 seconds, and an I/O failure saving the new fault field into the primary ownership journal. It left the original zero-second marker on disk and simulated process exit, then set the foreign timeout back to zero before restarting. On the reviewed INT-R01 baseline, the restarted daemon had no watchdog fault and restored both recorded outputs. The failed assertion and restoration log are in `logs/r01-follow-up-before.log`.
+
+The separate patch writes the fault into a journal-adjacent backup if the primary marker update fails. Recovery and offline acknowledgement read the backup under the journal lock and associate it with the exact saved marker. New zero-lease markers carry a unique session identifier so a stale backup cannot attach to a later acquisition on the same device. Successful offline acknowledgement removes the primary records. Backup entries alongside resolved records are ignored. On the same fault injection after the patch, restart retained the fault and ownership evidence without writing hardware.
+
+A journal-adjacent backup can also fail, such as when the filesystem is read-only. The running daemon stays latched and logs both failures. If neither write survives and the external condition disappears before restart, the surviving journal alone still cannot distinguish normal zero-lease ownership from the lost observation. Existing directory durability limitations also apply to the backup. Older markers with no recorded fault cannot establish whether an earlier daemon observed one. This remains a documented limitation of recovery when durable fault evidence is unavailable.
+
+This patch is independent of INT-R02. No active watchdog recovery behavior or physical acceptance phase was changed.

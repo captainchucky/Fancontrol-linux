@@ -1,13 +1,10 @@
 """Exercise emergency cooling against fake outputs and controllable clocks."""
 
-from unittest.mock import Mock
-
 import pytest
 
 from fancontrol.core.engine import ControlEngine
 from fancontrol.core.models import Control, CurvePoint, GraphCurve, validate
 from fancontrol.hw import hwmon
-from fancontrol.hw.nvidia import NvidiaPwmOutput
 from fancontrol.hw.nvml import NvmlError
 
 from .test_engine import build
@@ -35,9 +32,10 @@ def test_emergency_bypasses_cap_offset_zero_rpm_slew_and_manual_override(registr
 
 
 def test_explicit_pump_operating_range_is_quantized_inward(registry):
-    config, _, sensor_id = build(registry, safety_min_percent=25, safety_max_percent=50,
+    config, output_id, sensor_id = build(registry, safety_min_percent=25, safety_max_percent=50,
                                 manual_percent=0, offset_percent=-100)
     engine = ControlEngine(registry, config)
+    registry.controls[output_id].path.write_text("127")
     sensor = registry.temps[sensor_id]
     sensor.path.write_text("40000")
     assert engine.tick().controls["control"]["commanded_percent"] == pytest.approx(64 / 255 * 100)
@@ -50,16 +48,18 @@ def test_explicit_pump_operating_range_is_quantized_inward(registry):
 
 
 @pytest.mark.parametrize("getter_supported", [False, True])
-def test_nvidia_emergency_respects_reported_range_or_existing_fallback(registry, getter_supported):
-    config, output_id, sensor_id = build(registry, max_percent=40)
-    nvml = Mock()
+def test_nvidia_emergency_respects_reported_range_or_existing_fallback(
+    registry, getter_supported, mock_nvidia_output,
+):
+    config, _, sensor_id = build(registry, max_percent=40)
+    output, nvml = mock_nvidia_output
     if getter_supported:
         nvml.fan_speed_bounds.return_value = (25, 67)
     else:
         nvml.fan_speed_bounds.side_effect = NvmlError(3, "min_max")
     nvml.fan_control_policy.side_effect = NvmlError(3, "policy")
-    output = NvidiaPwmOutput(id=output_id, name="GPU", device=registry.controls[output_id].device, nvml=nvml)
-    registry.controls[output_id] = output
+    config.controls[0].output_id = output.id
+    registry.controls[output.id] = output
     nvml.fan_percent.return_value = 25
     registry.temps[sensor_id].path.write_text("95000")
     entry = ControlEngine(registry, config).tick().controls["control"]

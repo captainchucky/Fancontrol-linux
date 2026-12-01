@@ -1,0 +1,17 @@
+{
+  "kit_version": "1.0.4",
+  "target": "Jupiter, Fedora 45 (physical verification pending)",
+  "build": ["unprivileged POSIX user", "Git with local commit c8135a7", "Python 3.10+ stdlib (git archive + gzip are used)"],
+  "candidate_core": ["Linux", "Python 3.10+", "no mandatory third-party Python runtime dependencies"],
+  "private_daemon_session": ["D-Bus with dbus-run-session", "dasbus >= 1.6", "PyGObject and GLib/Gio for the same Python interpreter"],
+  "future_read_only_physical_collection": ["systemd systemctl at /usr/bin/systemctl", "optional NVIDIA nvidia-smi at /usr/bin/nvidia-smi for a verified GPU profile"],
+  "verification_utilities": ["tar", "sha256sum"],
+  "excluded_from_initial_acceptance": ["production RPM or NVIDIA supplement installation", "NVML", "GUI/PySide6", "kernel driver build/install", "calibration"],
+  "observed_in_fake_rehearsal": {
+    "python": "3.15.2",
+    "dasbus": "1.7",
+    "pygobject": "3.58.1",
+    "glib": "2.90.1"
+  },
+  "provisioning": "Use a previously provisioned interpreter; this kit does not fetch, install, or bundle system dependencies."
+}

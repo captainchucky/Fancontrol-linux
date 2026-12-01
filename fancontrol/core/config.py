@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 
 from ..hw.registry import HardwareRegistry
-from .models import Config, Control, CurvePoint, GraphCurve, new_id
+from .models import Config, Control, CurvePoint, GraphCurve, new_id, validate
 
 log = logging.getLogger(__name__)
 
@@ -65,8 +65,39 @@ def save(config: Config, path: Path) -> None:
         except OSError:
             log.warning("could not back up %s", path)
 
+    _write_json(path, config.to_dict())
+    log.info("configuration written to %s", path)
+
+
+def load_acceptance(path: Path) -> tuple[Config, bool, dict] | None:
+    try:
+        raw = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    if not isinstance(raw, dict) or raw.get("version") != 1 or type(raw.get("session_open")) is not bool:
+        raise ValueError("invalid configuration acceptance record")
+    config = Config.from_dict(raw["config"])
+    if validate(config):
+        raise ValueError("invalid accepted configuration")
+    recovery_faults = raw.get("recovery_faults", {})
+    if not isinstance(recovery_faults, dict) or any(
+        not isinstance(item, dict) or not isinstance(item.get("journal"), str)
+        or not isinstance(item.get("marker"), dict) or not isinstance(item.get("fault"), str)
+        for item in recovery_faults.values()
+    ):
+        raise ValueError("invalid configuration recovery fault record")
+    return config, raw["session_open"], recovery_faults
+
+
+def save_acceptance(path: Path, config: Config, *, session_open: bool, recovery_faults: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_json(path, {"version": 1, "session_open": session_open, "config": config.to_dict(),
+                       "recovery_faults": recovery_faults})
+
+
+def _write_json(path: Path, data: dict) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
-    payload = json.dumps(config.to_dict(), indent=2, ensure_ascii=False)
+    payload = json.dumps(data, indent=2, ensure_ascii=False)
     with open(tmp, "w", encoding="utf-8") as handle:
         handle.write(payload + "\n")
         handle.flush()
@@ -77,7 +108,6 @@ def save(config: Config, path: Path) -> None:
         os.fsync(dir_fd)
     finally:
         os.close(dir_fd)
-    log.info("configuration written to %s", path)
 
 
 #: A conservative starting curve: quiet until the mid sixties, full speed by 85.

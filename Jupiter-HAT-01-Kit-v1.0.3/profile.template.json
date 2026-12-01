@@ -1,0 +1,21 @@
+{
+  "mapping_verified": false,
+  "bounds_verified": false,
+  "brute_force_verified": false,
+  "chip": null,
+  "pwm4_limits_percent": [null, null],
+  "approved_watchdog_seconds": null,
+  "interval_seconds": 1,
+  "max_sample_age_seconds": null,
+  "max_sample_gap_seconds": null,
+  "temperatures": {
+    "cpu": {"path": null, "max_c": null},
+    "gpu": {"path": null, "max_c": null},
+    "board": {"path": null, "max_c": null}
+  },
+  "tachometers": {
+    "pump": {"path": null, "min_rpm": null},
+    "cpu_fan": {"path": null, "min_rpm": null},
+    "pwm4_test_fan": {"path": null, "min_rpm": null}
+  }
+}

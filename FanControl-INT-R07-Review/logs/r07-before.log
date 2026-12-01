@@ -1,0 +1,57 @@
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 9 items / 8 deselected / 1 selected
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_renewal_with_unverified_zero_rpm_before_settling FAILED [100%]
+
+=================================== FAILURES ===================================
+____________ test_renewal_with_unverified_zero_rpm_before_settling _____________
+
+machine = (<tests.test_watchdog.FakeWatchdogs object at 0x7f0a2d0de660>, <function machine.<locals>.start at 0x7f0a2ce419b0>, PosixPath('/tmp/pytest-of-stuart/pytest-77/test_renewal_with_unverified_z0/acquired.json'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f0a2cf168b0>
+
+    def test_renewal_with_unverified_zero_rpm_before_settling(machine, monkeypatch):
+        fake, start, _ = machine
+        service = start()
+        output, other = enable(service)
+        service.tick()
+        fake.advance(6)
+        control = next(c for c in service.config.controls if c.output_id == output.id)
+        fan = service.registry.fans[control.fan_sensor_id]
+        monkeypatch.setattr(fan, "read", lambda: 0)
+        control.manual_percent = 70
+        original = hwmon._write_int
+    
+        def no_pwm_convergence(path, value):
+            return True if path == output.path else original(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", no_pwm_convergence)
+        result = service.tick()["controls"][control.id]
+        assert result["rpm"] == 0 and result["health"]["state"] != "settled", result
+>       assert fake.writes(output.watchdog.path) == [12]
+E       assert [12, 12] == [12]
+E         
+E         Left contains one more item: 12
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E           [
+E               12,
+E         +     12,
+E           ]
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:112: AssertionError
+- generated xml file: /home/stuart/Fancontrol-linux/FanControl-INT-R07-Review/logs/r07-before.xml -
+=========================== short test summary info ============================
+FAILED FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_renewal_with_unverified_zero_rpm_before_settling - assert [12, 12] == [12]
+  
+  Left contains one more item: 12
+  
+  Full diff: (-: missing in left side, +: extra in left side)
+    [
+        12,
+  +     12,
+    ]
+======================= 1 failed, 8 deselected in 0.09s ========================

@@ -1,0 +1,339 @@
+--- a/fancontrol/daemon/service.py
++++ b/fancontrol/daemon/service.py
+@@ -272,13 +272,27 @@
+         state.save(held, self._state_path)
+         self._held = held
+         self._recovery_errors.pop(output.id, None)
++        for report in self.calibration.values():
++            if report.get("output_id") == output.id and report.get("handback") == "unresolved":
++                report["handback"] = "verified"
++                report.pop("handback_error", None)
+ 
+     def _calibrating(self) -> bool:
+         return self._calibration_thread is not None and self._calibration_thread.is_alive()
+ 
++    def _calibration_pending(self) -> dict[str, str]:
++        return {report["output_id"]: "calibration handback is pending"
++                for report in self.calibration.values() if report.get("handback") == "pending"}
++
+     def _status_details(self, status: dict[str, Any]) -> dict[str, Any]:
+         status["calibration"] = {k: dict(v) for k, v in self.calibration.items()}
+-        status["ownership_errors"] = dict(self._recovery_errors)
++        if self._cancel_calibration.is_set():
++            for report in status["calibration"].values():
++                if report.get("handback") == "pending":
++                    report["cancel_requested"] = True
++        status["ownership_errors"] = self._recovery_errors | (
++            self._calibration_pending() if self._cancel_calibration.is_set() else {}
++        )
+         status["watchdogs"] = self._watchdogs.status()
+         status["safety_records"] = {key: record for key, record in self._held.items()
+                                     if key.startswith(SAFETY_PREFIX)}
+@@ -342,17 +356,19 @@
+         try:
+             if self._closed:
+                 return self._shutdown_result
++            pending = self._calibration_pending()
+             retained = []
+-            output_ids = self.registry.controls.keys()
++            output_ids = self.registry.controls.keys() - pending.keys()
+             if self.engine is not None and not self.config.settings.restore_on_exit:
+                 retained = sorted(
+                     output.id for output in self.registry.controls.values()
+-                    if output.acquired and not output.restore_pending
++                    if output.id in output_ids and output.acquired and not output.restore_pending
+                     and not self._watchdogs.protected(output)
+                 )
+                 output_ids = output_ids - set(retained)
+             self._watchdogs.preflight()
+             errors = self.registry.release_all(output_ids, deadline=time.monotonic() + 6)
++            errors.update(pending)
+             errors.update(self._watchdogs.idle())
+             result = self._restoration_result(errors, retained=retained)
+             if result["ok"]:
+@@ -669,13 +685,14 @@
+                 self._cancel_calibration.set()
+                 # The calibration worker owns its cleanup, including when
+                 # cancelled. Other outputs can be released immediately.
+-                paused = self.engine.paused if self.engine is not None else set()
+-                calibrating = {
+-                    control.output_id for control in self.config.controls if control.id in paused
+-                }
++                pending = self._calibration_pending()
+                 self._watchdogs.preflight()
+-                errors = self.registry.release_all(self.registry.controls.keys() - calibrating)
++                errors = self.registry.release_all(self.registry.controls.keys() - pending.keys())
++                errors.update(pending)
+                 errors.update(self._watchdogs.idle())
++                for report in self.calibration.values():
++                    if report.get("handback") == "unresolved":
++                        errors.setdefault(report["output_id"], report["handback_error"])
+             try:
+                 config_module.save(self.config, self.config_path)
+             except OSError as exc:
+@@ -813,7 +830,9 @@
+             self._cancel_calibration.clear()
+             self.calibration[control_id] = {
+                 "control_id": control_id,
++                "output_id": self.config.control_by_id(control_id).output_id,
+                 "state": "running",
++                "handback": "pending",
+                 "percent": 100.0,
+                 "samples": [],
+             }
+@@ -832,6 +851,9 @@
+ 
+         if wait:
+             thread.join(timeout=300)
++            if thread.is_alive():
++                return fail("calibration or handback is still pending", control_id=control_id,
++                            state="running", handback="pending")
+             return self.calibration.get(control_id, fail("calibration produced no result"))
+         return ok(started=True, control_id=control_id)
+ 
+@@ -888,6 +910,8 @@
+         if control.output_id not in self.registry.controls:
+             return "the hardware for this control is not available"
+         output = self.registry.controls[control.output_id]
++        if output.restore_pending or (output.id in self._held and not output.acquired):
++            return "calibration is unavailable with unresolved output restoration"
+         if self._watchdogs.key(output) is not None and (
+             self.config.settings.watchdog_seconds or self._watchdogs.protected(output)
+         ):
+@@ -921,6 +945,7 @@
+                 output.set_percent(percent)
+ 
+         error = None
++        measurements_complete = False
+         try:
+             # Start from a known state: at full speed and done accelerating.
+             submit(100.0)
+@@ -944,6 +969,7 @@
+                 if rpm > 0:
+                     start_percent = float(percent)
+                     break
++            measurements_complete = True
+         except OSError as exc:
+             error = str(exc)
+         except Exception as exc:
+@@ -952,44 +978,42 @@
+         finally:
+             with self._lock:
+                 try:
+-                    restore_error = self.registry.release_all((output.id,)).get(output.id)
+-                    if restore_error:
+-                        error = f"{error}; restoration failed: {restore_error}" if error else restore_error
++                    failure = error or (None if measurements_complete else "measurement interrupted")
++                    result = self._finish_calibration(
++                        control, output, samples, stop_percent, start_percent, failure,
++                    )
++                    self.calibration[control_id] = result
+                 finally:
+                     if self.engine is not None:
+                         self.engine.resume(control_id)
+-
+-        if error:
+-            outcome = fail(f"calibration failed: {error}", control_id=control_id, state="failed")
+-            self.calibration[control_id] = outcome
+-            return outcome
+-
+-        # Keep the measurement on the control, the way an imported FanControl
+-        # calibration is kept, so the UI can show what this fan actually does.
+-        with self._lock:
+-            if self._cancel_calibration.is_set():
+-                outcome = fail("calibration cancelled", control_id=control_id, state="failed")
+-                self.calibration[control_id] = outcome
+-                return outcome
+-            control = self.config.control_by_id(control_id)
+-            if control is not None:
+-                control.calibration = sorted(
+-                    ([s["percent"], s["rpm"]] for s in samples), key=lambda pair: pair[0]
+-                )
+-
+-        result = {
+-            "ok": True,
+-            "state": "finished",
+-            "control_id": control_id,
+-            "samples": samples,
+-            "stop_percent": stop_percent,
+-            "start_percent": start_percent,
+-            # Leave a little headroom above the measured stop point so the fan
+-            # does not sit right on the edge of stalling.
+-            "suggested_min_percent": (stop_percent + 10.0) if stop_percent is not None else None,
+-            "suggested_stop_percent": stop_percent,
+-            "suggested_start_percent": (start_percent + 5.0) if start_percent is not None else None,
+-        }
+-        self.calibration[control_id] = result
+-        log.info("calibration of %s finished", control_id)
+         return result
++
++    def _finish_calibration(self, control, output, samples, stop_percent, start_percent, error):
++        requires_handback = output.acquired or output.restore_pending or output.id in self._held
++        restore_error = self.registry.release_all((output.id,)).get(output.id)
++        if output.acquired or output.restore_pending or output.id in self._held:
++            restore_error = restore_error or "output restoration is incomplete"
++        handback = "unresolved" if restore_error else "verified" if requires_handback else "not-required"
++        cancelled = self._cancel_calibration.is_set()
++        outcome = "cancelled" if cancelled else "failed" if error else "completed"
++        report = {"control_id": control.id, "output_id": output.id,
++                  "outcome": outcome, "handback": handback}
++        if restore_error:
++            report["handback_error"] = restore_error
++        if error or cancelled or restore_error:
++            problems = [error or ("calibration cancelled" if cancelled else None),
++                        f"restoration failed: {restore_error}" if restore_error else None]
++            return fail("; ".join(problem for problem in problems if problem), state="failed", **report)
++
++        # Publish calibration data only after the worker has verified handback.
++        control.calibration = sorted(
++            ([sample["percent"], sample["rpm"]] for sample in samples), key=lambda pair: pair[0]
++        )
++        log.info("calibration of %s finished", control.id)
++        return ok(
++            **report, state="finished", samples=samples,
++            stop_percent=stop_percent, start_percent=start_percent,
++            suggested_min_percent=(stop_percent + 10.0) if stop_percent is not None else None,
++            suggested_stop_percent=stop_percent,
++            suggested_start_percent=(start_percent + 5.0) if start_percent is not None else None,
++        )
+--- a/fancontrol/gui/main_window.py
++++ b/fancontrol/gui/main_window.py
+@@ -651,7 +651,9 @@
+         result = self.proxy.set_control_enabled(enabled)
+         if not result.get("ok"):
+             QMessageBox.warning(self, tr("Fan Control"), result.get("error", tr("failed")))
+-            self._set_master(not enabled)
++            actual = result.get("control_enabled", not enabled)
++            self.config.settings.control_enabled = actual
++            self._set_master(actual)
+             return
+         self.config.settings.control_enabled = enabled
+         self._set_master(enabled)
+--- a/tests/test_service.py
++++ b/tests/test_service.py
+@@ -217,6 +217,8 @@
+     result = service.calibrate(control.id, wait=True)
+ 
+     assert result["ok"] is True
++    assert result["outcome"] == "completed"
++    assert result["handback"] == "verified"
+     # The simulated fan needs 12% to keep turning, so calibration has to find
+     # the stop point just below that and suggest a minimum above it.
+     assert result["stop_percent"] is not None
+@@ -547,6 +549,8 @@
+         patch.setattr(hwmon, "_write_int", fail_restore)
+         result = service.calibrate(control.id, wait=True)
+         assert not result["ok"]
++        assert result["outcome"] == "completed"
++        assert result["handback"] == "unresolved"
+         assert control.id not in service.engine.paused
+         assert output.id in service.get_status()["ownership_errors"]
+         assert not control.calibration
+@@ -555,6 +559,7 @@
+     service.tick()
+     assert not output.acquired
+     assert not service._state_path.exists()
++    assert service.get_status()["calibration"][control.id]["handback"] == "verified"
+ 
+ 
+ def test_pause_cancels_calibration_and_restores_output(service, monkeypatch):
+@@ -572,9 +577,14 @@
+     assert writing.wait(2)
+     assert not service.reload_config()["ok"]
+     assert not service.rescan()["ok"]
+-    assert service.set_control_enabled(False)["ok"]
++    result = service.set_control_enabled(False)
++    assert not result["ok"]
++    assert result["control_enabled"] is False
++    assert output.id in result["outputs"]
+     service._calibration_thread.join(timeout=2)
+     assert service.calibration[control.id]["state"] == "failed"
++    assert service.calibration[control.id]["outcome"] == "cancelled"
++    assert service.calibration[control.id]["handback"] == "verified"
+     assert not output.acquired
+     assert not service._state_path.exists()
+ 
+@@ -1014,3 +1024,72 @@
+     assert "identity changed" in restarted.get_status()["ownership_errors"][output.id]
+     assert not restarted.shutdown()["ok"]
+     restarted._journal_lock.close()
++
++
++def test_calibration_handback_pending_until_blocked_worker_can_restore(service, monkeypatch):
++    (output,) = _enable_outputs(service)
++    control = service.config.controls[0]
++    reading, unblock = threading.Event(), threading.Event()
++
++    def settle(_fan):
++        reading.set()
++        assert unblock.wait(2)
++        return 1000
++
++    monkeypatch.setattr(service, "_settled_rpm", settle)
++    assert service.calibrate(control.id)["ok"]
++    try:
++        assert reading.wait(2)
++        assert service.get_status()["calibration"][control.id]["handback"] == "pending"
++        result = service.set_control_enabled(False)
++        assert result["ok"] is False
++        assert result["control_enabled"] is False
++        assert "pending" in result["outputs"][output.id]
++        status = service.get_status()
++        assert status["calibration"][control.id]["state"] == "running"
++        assert status["calibration"][control.id]["cancel_requested"]
++        assert status["calibration"][control.id]["handback"] == "pending"
++        assert output.id in status["ownership_errors"]
++        assert output.enable_path.read_text().strip() == "1"
++        assert output.id in json.loads(service._state_path.read_text())
++    finally:
++        unblock.set()
++        service._calibration_thread.join(2)
++    assert not service._calibration_thread.is_alive()
++    report = service.get_status()["calibration"][control.id]
++    assert (report["outcome"], report["handback"]) == ("cancelled", "verified")
++    assert not service.get_status()["ownership_errors"]
++    assert output.enable_path.read_text().strip() == "2"
++    assert service.set_control_enabled(False)["ok"]
++
++
++def test_calibration_disappearance_preserves_recovery_across_restart(service, monkeypatch):
++    (output,) = _enable_outputs(service)
++    control = service.config.controls[0]
++    unavailable = output.path.with_suffix(".unavailable")
++
++    def disappear(_fan):
++        output.path.rename(unavailable)
++        return 1000
++
++    monkeypatch.setattr(service, "_settled_rpm", disappear)
++    report = service.calibrate(control.id, wait=True)
++    assert not report["ok"]
++    assert (report["outcome"], report["handback"]) == ("failed", "unresolved")
++    assert report["handback_error"]
++    journal = service._state_path
++    before = journal.read_bytes()
++    assert output.id in json.loads(before)
++    service._journal_lock.close()
++
++    restarted = FanControlService(config_path=service.config_path, registry=service.registry)
++    restarted.start()
++    assert restarted.get_status()["ownership_errors"][output.id] == "output is missing"
++    assert journal.read_bytes() == before
++    assert output.enable_path.read_text().strip() == "1"
++
++    unavailable.rename(output.path)
++    assert restarted.rescan()["ok"]
++    assert not journal.exists()
++    assert output.enable_path.read_text().strip() == "2"
++    assert restarted.shutdown()["ok"]
+--- a/tests/test_safety_checkpoint.py
++++ b/tests/test_safety_checkpoint.py
+@@ -190,6 +190,8 @@
+         service._calibration_thread.join(2)
+     assert not service._calibration_thread.is_alive()
+     assert service.calibration["control"]["state"] == "failed"
++    assert service.calibration["control"]["outcome"] == "cancelled"
++    assert service.calibration["control"]["handback"] == "verified"
+     assert [value for attr, value in writes if attr == output.path] == [255]
+     assert writes[len(before):] == [(output.enable_path, 2)]
+     assert service.tick()["controls"]["control"]["commanded_percent"] == 100

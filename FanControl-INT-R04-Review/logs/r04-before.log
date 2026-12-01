@@ -1,0 +1,41 @@
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 9 items / 8 deselected / 1 selected
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_reload_cannot_clear_critical_demand_without_cooldown FAILED [100%]
+
+=================================== FAILURES ===================================
+__________ test_reload_cannot_clear_critical_demand_without_cooldown ___________
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7f80709cef90>, PosixPath('/tmp/pytest-of-stuart/pytest-73/test_r...r_criti0:pwm1', 'hwmon:nct6798-test_reload_cannot_clear_criti0:temp1', <function rig.<locals>.start at 0x7f8070235170>)
+
+    def test_reload_cannot_clear_critical_demand_without_cooldown(rig):
+        registry, path, journal, output_id, sensor_id, start = rig
+        service = start()
+        registry.temps[sensor_id].path.write_text("95000")
+        assert service.tick()["controls"]["control"]["safety"]["state"] == "critical"
+        assert "safety:" + output_id in json.loads(journal.read_text())
+        edited = config_module.load(path)
+        edited.settings.critical_temperature = 0
+        config_module.save(edited, path)
+        reloaded = service.reload_config()
+        result = service.tick()["controls"]["control"]
+>       assert not reloaded["ok"] or result["safety"]["state"] == "critical", result
+E       AssertionError: {'id': 'control', 'name': 'fan', 'output_id': 'hwmon:nct6798-test_reload_cannot_clear_criti0:pwm1', 'enabled': True, 'managed': True, 'available': True, 'rpm': None, 'stalled': False, 'error': '', 'kicking': False, 'paused': False, 'with_firmware': False, 'shaped_percent': 100.0, 'commanded_percent': 100.0, 'health': {'state': 'settled', 'faulted': False, 'reason': '', 'healthy': True, 'commanded_percent': 100.0, 'commanded_at_monotonic': 49501.77631921, 'sampled_at_monotonic': 49501.77631989, 'feedback_at_monotonic': 49501.77631989, 'progress_at_monotonic': None, 'deadline_monotonic': None, 'feedback_age_seconds': 0.0001503000021330081, 'feedback_percent': 100.0, 'transition_seconds': 0, 'mismatch_percent': 0.0, 'retries': 0, 'retry_limit': 2, 'retry_at_monotonic': None, 'ownership': 'manual'}, 'safety': {'state': 'normal', 'triggers': [], 'accepted': False, 'target_percent': None, 'restrictions': {}, 'failed_submissions': 0}, 'hardware_percent': 100.0, 'command_accepted': True, 'requested_percent': 100.0, 'applied_percent': 100.0, 'temperature_valid_until_monotonic': 49504.776019699}
+E       assert (not True or 'normal' == 'critical'
+E         
+E         - critical
+E         + normal)
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:27: AssertionError
+- generated xml file: /home/stuart/Fancontrol-linux/FanControl-INT-R04-Review/logs/r04-before.xml -
+=========================== short test summary info ============================
+FAILED FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_reload_cannot_clear_critical_demand_without_cooldown - AssertionError: {'id': 'control', 'name': 'fan', 'output_id': 'hwmon:nct6798-test_reload_cannot_clear_criti0:pwm1', 'enabled': True, 'managed': True, 'available': True, 'rpm': None, 'stalled': False, 'error': '', 'kicking': False, 'paused': False, 'with_firmware': False, 'shaped_percent': 100.0, 'commanded_percent': 100.0, 'health': {'state': 'settled', 'faulted': False, 'reason': '', 'healthy': True, 'commanded_percent': 100.0, 'commanded_at_monotonic': 49501.77631921, 'sampled_at_monotonic': 49501.77631989, 'feedback_at_monotonic': 49501.77631989, 'progress_at_monotonic': None, 'deadline_monotonic': None, 'feedback_age_seconds': 0.0001503000021330081, 'feedback_percent': 100.0, 'transition_seconds': 0, 'mismatch_percent': 0.0, 'retries': 0, 'retry_limit': 2, 'retry_at_monotonic': None, 'ownership': 'manual'}, 'safety': {'state': 'normal', 'triggers': [], 'accepted': False, 'target_percent': None, 'restrictions': {}, 'failed_submissions': 0}, 'hardware_percent': 100.0, 'command_accepted': True, 'requested_percent': 100.0, 'applied_percent': 100.0, 'temperature_valid_until_monotonic': 49504.776019699}
+assert (not True or 'normal' == 'critical'
+  
+  - critical
+  + normal)
+======================= 1 failed, 8 deselected in 0.08s ========================

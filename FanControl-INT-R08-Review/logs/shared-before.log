@@ -1,0 +1,2772 @@
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 61 items
+
+tests/test_service.py::test_start_bootstraps_and_writes_a_config PASSED  [  1%]
+tests/test_service.py::test_inventory_lists_the_hardware PASSED          [  3%]
+tests/test_service.py::test_set_config_validates_before_applying ERROR   [  4%]
+tests/test_service.py::test_set_config_persists_to_disk ERROR            [  6%]
+tests/test_service.py::test_saving_keeps_a_backup_of_the_previous_file ERROR [  8%]
+tests/test_service.py::test_reload_picks_up_an_edited_file ERROR         [  9%]
+tests/test_service.py::test_reload_refuses_a_broken_file PASSED          [ 11%]
+tests/test_service.py::test_override_and_release ERROR                   [ 13%]
+tests/test_service.py::test_override_on_an_unknown_control_is_rejected PASSED [ 14%]
+tests/test_service.py::test_master_switch_stops_driving_the_fans ERROR   [ 16%]
+tests/test_service.py::test_import_reports_what_it_mapped PASSED         [ 18%]
+tests/test_service.py::test_import_of_a_bad_file_fails_cleanly ERROR     [ 19%]
+tests/test_service.py::test_apply_import_replaces_the_configuration PASSED [ 21%]
+tests/test_service.py::test_apply_import_disables_controls_it_could_not_map ERROR [ 22%]
+tests/test_service.py::test_apply_import_can_merge_into_the_existing_config PASSED [ 24%]
+tests/test_service.py::test_calibration_measures_where_the_fan_stops_and_starts ERROR [ 26%]
+tests/test_service.py::test_calibration_is_recorded_on_the_control PASSED [ 27%]
+tests/test_service.py::test_calibration_needs_a_tachometer ERROR         [ 29%]
+tests/test_service.py::test_rescan_reenumerates PASSED                   [ 31%]
+tests/test_service.py::test_status_listeners_are_called_each_tick ERROR  [ 32%]
+tests/test_service.py::test_calibration_is_not_fought_by_the_control_loop PASSED [ 34%]
+tests/test_service.py::test_the_loop_takes_the_fan_back_after_calibration ERROR [ 36%]
+tests/test_service.py::test_doctor_runs_without_a_daemon PASSED          [ 37%]
+tests/test_service.py::test_doctor_explains_a_machine_with_no_pwm PASSED [ 39%]
+tests/test_service.py::test_calibration_returns_at_once_and_reports_progress PASSED [ 40%]
+tests/test_service.py::test_two_calibrations_at_once_are_refused ERROR   [ 42%]
+tests/test_service.py::test_a_control_with_no_tachometer_is_refused_before_starting PASSED [ 44%]
+tests/test_service.py::test_calibration_waits_for_a_slow_fan_to_settle ERROR [ 45%]
+tests/test_service.py::test_journal_exists_before_first_hardware_write PASSED [ 47%]
+tests/test_service.py::test_failed_journal_save_prevents_hardware_writes ERROR [ 49%]
+tests/test_service.py::test_partial_shutdown_keeps_only_failed_record_and_can_retry FAILED [ 50%]
+tests/test_service.py::test_intentional_retention_keeps_original_recovery_record ERROR [ 52%]
+tests/test_service.py::test_failed_atomic_replacement_keeps_previous_record ERROR [ 54%]
+tests/test_service.py::test_rescan_preserves_unresolved_record_and_rejects_replacement ERROR [ 55%]
+tests/test_service.py::test_reload_failure_remains_visible_and_retryable ERROR [ 57%]
+tests/test_service.py::test_calibration_cleanup_failure_is_reported_and_retained ERROR [ 59%]
+tests/test_service.py::test_pause_cancels_calibration_and_restores_output ERROR [ 60%]
+tests/test_service.py::test_journal_lock_prevents_concurrent_recovery ERROR [ 62%]
+tests/test_service.py::test_dry_run_leaves_pending_records_and_hardware_untouched ERROR [ 63%]
+tests/test_service.py::test_preexisting_legacy_or_stale_records_are_kept_without_writes ERROR [ 65%]
+tests/test_service.py::test_failed_journal_update_after_restoration_preserves_recovery_record ERROR [ 67%]
+tests/test_service.py::test_master_pause_reports_failed_release ERROR    [ 68%]
+tests/test_service.py::test_restore_isolates_unexpected_exception[shutdown] ERROR [ 70%]
+tests/test_service.py::test_restore_isolates_unexpected_exception[startup] ERROR [ 72%]
+tests/test_service.py::test_restore_does_not_catch_keyboard_interrupt ERROR [ 73%]
+tests/test_service.py::test_journaled_acquire_detects_replacement_before_any_write[None] ERROR [ 75%]
+tests/test_service.py::test_journaled_acquire_detects_replacement_before_any_write[1] ERROR [ 77%]
+tests/test_service.py::test_journaled_acquire_detects_replacement_before_any_write[2] ERROR [ 78%]
+tests/test_service.py::test_no_dbus_sighup_reloads_between_ticks ERROR   [ 80%]
+tests/test_service.py::test_rescan_reports_failed_release_even_when_replay_recovers_it ERROR [ 81%]
+tests/test_service.py::test_reload_and_rescan_resubmit_same_target_and_preserve_original_journal[False] ERROR [ 83%]
+tests/test_service.py::test_reload_and_rescan_resubmit_same_target_and_preserve_original_journal[True] ERROR [ 85%]
+tests/test_service.py::test_replacement_cannot_use_cached_command_and_rescan_retains_record ERROR [ 86%]
+tests/test_service.py::test_manual_restoration_waits_without_losing_journal[True] ERROR [ 88%]
+tests/test_service.py::test_manual_restoration_waits_without_losing_journal[False] ERROR [ 90%]
+tests/test_service.py::test_manual_restore_requires_exact_raw_even_with_active_command_tolerance ERROR [ 91%]
+tests/test_service.py::test_settling_warnings_are_visible_without_rewriting_policy ERROR [ 93%]
+tests/test_service.py::test_rejected_manual_restore_reassertion_retries_before_cooldown ERROR [ 95%]
+tests/test_service.py::test_restart_does_not_restore_replacement_inserted_after_validation ERROR [ 96%]
+tests/test_service.py::test_calibration_handback_pending_until_blocked_worker_can_restore ERROR [ 98%]
+tests/test_service.py::test_calibration_disappearance_preserves_recovery_across_restart ERROR [100%]
+
+==================================== ERRORS ====================================
+_________ ERROR at setup of test_set_config_validates_before_applying __________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675ab6d50>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_set_config_validates_befo0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675bbc190>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+______________ ERROR at setup of test_set_config_persists_to_disk ______________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675cac050>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_set_config_persists_to_di0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cac180>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+______ ERROR at setup of test_saving_keeps_a_backup_of_the_previous_file _______
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675cacd60>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_saving_keeps_a_backup_of_0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cace90>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+____________ ERROR at setup of test_reload_picks_up_an_edited_file _____________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675bd4830>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_reload_picks_up_an_edited0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cacb00>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_________________ ERROR at setup of test_override_and_release __________________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675c02e00>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_override_and_release0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f46764576f0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_________ ERROR at setup of test_master_switch_stops_driving_the_fans __________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675be6550>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_master_switch_stops_drivi0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cad480>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+__________ ERROR at setup of test_import_of_a_bad_file_fails_cleanly ___________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675c1d130>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_import_of_a_bad_file_fail0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cac2b0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+____ ERROR at setup of test_apply_import_disables_controls_it_could_not_map ____
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675bd8c90>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_apply_import_disables_con0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cacc30>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+__ ERROR at setup of test_calibration_measures_where_the_fan_stops_and_starts __
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675aa7650>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_calibration_measures_wher0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cace90>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+____________ ERROR at setup of test_calibration_needs_a_tachometer _____________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675ced390>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_calibration_needs_a_tacho0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cad810>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_________ ERROR at setup of test_status_listeners_are_called_each_tick _________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675c96210>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_status_listeners_are_call0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4676457230>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_____ ERROR at setup of test_the_loop_takes_the_fan_back_after_calibration _____
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675cdef00>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_the_loop_takes_the_fan_ba0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cacc30>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_________ ERROR at setup of test_two_calibrations_at_once_are_refused __________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f48130>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_two_calibrations_at_once_0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7ed70>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+______ ERROR at setup of test_calibration_waits_for_a_slow_fan_to_settle _______
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f4b4d0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_calibration_waits_for_a_s0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cacfc0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_____ ERROR at setup of test_failed_journal_save_prevents_hardware_writes ______
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675d49160>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_failed_journal_save_preve0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cadba0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_intentional_retention_keeps_original_recovery_record __
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675d4ae40>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_intentional_retention_kee0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7fa80>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+____ ERROR at setup of test_failed_atomic_replacement_keeps_previous_record ____
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f40d70>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_failed_atomic_replacement0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f490>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_rescan_preserves_unresolved_record_and_rejects_replacement _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f42820>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_rescan_preserves_unresolv0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f230>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_____ ERROR at setup of test_reload_failure_remains_visible_and_retryable ______
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f37af0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_reload_failure_remains_vi0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675f642b0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_calibration_cleanup_failure_is_reported_and_retained __
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f35cc0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_calibration_cleanup_failu0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f490>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_____ ERROR at setup of test_pause_cancels_calibration_and_restores_output _____
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f37850>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_pause_cancels_calibration0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7fa80>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_______ ERROR at setup of test_journal_lock_prevents_concurrent_recovery _______
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f42ba0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_journal_lock_prevents_con0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4676457e10>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_dry_run_leaves_pending_records_and_hardware_untouched _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675d6d780>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_dry_run_leaves_pending_re0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cad5b0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_preexisting_legacy_or_stale_records_are_kept_without_writes _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675d48910>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_preexisting_legacy_or_sta0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675f64510>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_failed_journal_update_after_restoration_preserves_recovery_record _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f4bc40>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_failed_journal_update_aft0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675f64640>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+__________ ERROR at setup of test_master_pause_reports_failed_release __________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f46761860b0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_master_pause_reports_fail0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cad5b0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+____ ERROR at setup of test_restore_isolates_unexpected_exception[shutdown] ____
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4676187a80>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_restore_isolates_unexpect0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cadba0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+____ ERROR at setup of test_restore_isolates_unexpected_exception[startup] _____
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675d48d00>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_restore_isolates_unexpect1')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f820>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_______ ERROR at setup of test_restore_does_not_catch_keyboard_interrupt _______
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f42f90>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_restore_does_not_catch_ke0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f5c0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_journaled_acquire_detects_replacement_before_any_write[None] _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f414e0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_journaled_acquire_detects0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675f64510>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_journaled_acquire_detects_replacement_before_any_write[1] _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f36190>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_journaled_acquire_detects1')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675f649d0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_journaled_acquire_detects_replacement_before_any_write[2] _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4676161f60>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_journaled_acquire_detects2')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f46764575c0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_________ ERROR at setup of test_no_dbus_sighup_reloads_between_ticks __________
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4676163d20>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_no_dbus_sighup_reloads_be0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f467658d810>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_rescan_reports_failed_release_even_when_replay_recovers_it _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f34de0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_rescan_reports_failed_rel0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f230>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_reload_and_rescan_resubmit_same_target_and_preserve_original_journal[False] _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675d664a0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_reload_and_rescan_resubmi0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f5c0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_reload_and_rescan_resubmit_same_target_and_preserve_original_journal[True] _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f418d0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_reload_and_rescan_resubmi1')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f820>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_replacement_cannot_use_cached_command_and_rescan_retains_record _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675d6c130>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_replacement_cannot_use_ca0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7fbb0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_manual_restoration_waits_without_losing_journal[True] _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f4bbd0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_manual_restoration_waits_0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f467658d940>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_manual_restoration_waits_without_losing_journal[False] _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675d488a0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_manual_restoration_waits_1')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f46764576f0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_manual_restore_requires_exact_raw_even_with_active_command_tolerance _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f42ba0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_manual_restore_requires_e0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f6f0>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_settling_warnings_are_visible_without_rewriting_policy _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675d66c10>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_settling_warnings_are_vis0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7f360>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_rejected_manual_restore_reassertion_retries_before_cooldown _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4675f343d0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_rejected_manual_restore_r0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7ed70>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_restart_does_not_restore_replacement_inserted_after_validation _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4676161e80>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_restart_does_not_restore_0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675cacb00>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_calibration_handback_pending_until_blocked_worker_can_restore _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f4676187cb0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_calibration_handback_pend0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7fe10>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+_ ERROR at setup of test_calibration_disappearance_preserves_recovery_across_restart _
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+>           fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+E           BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:37: BlockingIOError
+
+The above exception was the direct cause of the following exception:
+
+registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7f46761632a0>
+tmp_path = PosixPath('/tmp/pytest-of-stuart/pytest-78/test_calibration_disappearance0')
+
+    @pytest.fixture
+    def service(registry, tmp_path):
+        svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+        svc.calibration_settle = 0.01
+>       svc.start()
+
+tests/test_service.py:18: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7fa80>
+
+    def start(self) -> None:
+        """Discover hardware and load (or create) the configuration."""
+    
+        if self.engine is not None:
+            return
+        if self._stop.is_set():
+            raise OSError("daemon is stopping")
+        if not self._read_only:
+>           self._journal_lock = state.lock(self._state_path)
+                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+fancontrol/daemon/service.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+path = PosixPath('/tmp/tmp.aoixk2ZrOr/shared.json')
+
+    def lock(path: Path) -> BinaryIO:
+        """Serialize recovery and journal updates by processes using this path."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stream = path.with_name(f"{path.name}.lock").open("ab")
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            stream.close()
+>           raise OSError(f"cannot lock ownership journal {path}: {exc}") from exc
+E           OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+
+fancontrol/daemon/state.py:40: OSError
+=================================== FAILURES ===================================
+_________ test_partial_shutdown_keeps_only_failed_record_and_can_retry _________
+
+service = <fancontrol.daemon.service.FanControlService object at 0x7f4675e7fce0>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f4675eb5040>
+
+    def test_partial_shutdown_keeps_only_failed_record_and_can_retry(service, monkeypatch):
+        from fancontrol.hw import hwmon
+    
+        first, second = _enable_outputs(service, count=2)
+        service.tick()
+        original = hwmon._write_int
+        with monkeypatch.context() as patch:
+            patch.setattr(hwmon, "_write_int", lambda p, v: p != first.enable_path and original(p, v))
+            result = service.shutdown()
+            assert not result["ok"]
+>           assert list(result["outputs"]) == [first.id]
+E           AssertionError: assert ['hwmon:nct6798-test_journal_exists_before_fir0:pwm1', 'hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1'] == ['hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1']
+E             
+E             At index 0 diff: 'hwmon:nct6798-test_journal_exists_before_fir0:pwm1' != 'hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1'
+E             Left contains one more item: 'hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1'
+E             
+E             Full diff: (-: missing in left side, +: extra in left side)
+E               [
+E             +     'hwmon:nct6798-test_journal_exists_before_fir0:pwm1',
+E                   'hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1',
+E               ]
+
+tests/test_service.py:454: AssertionError
+------------------------------ Captured log setup ------------------------------
+ERROR    fancontrol.daemon.service:service.py:167 could not hand hwmon:nct6798-test_journal_exists_before_fir0:pwm1 back: output is missing
+------------------------------ Captured log call -------------------------------
+ERROR    fancontrol.hw.registry:registry.py:108 failed to release hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1: cannot restore /tmp/pytest-of-stuart/pytest-78/test_partial_shutdown_keeps_on0/hwmon/hwmon0/pwm1_enable to 2
+ERROR    fancontrol.daemon.service:service.py:381 daemon stopped with unresolved output ownership: {'hwmon:nct6798-test_journal_exists_before_fir0:pwm1': 'output is missing', 'hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1': 'cannot restore /tmp/pytest-of-stuart/pytest-78/test_partial_shutdown_keeps_on0/hwmon/hwmon0/pwm1_enable to 2'}
+- generated xml file: /home/stuart/Fancontrol-linux/FanControl-INT-R08-Review/logs/shared-before.xml -
+=========================== short test summary info ============================
+FAILED tests/test_service.py::test_partial_shutdown_keeps_only_failed_record_and_can_retry - AssertionError: assert ['hwmon:nct6798-test_journal_exists_before_fir0:pwm1', 'hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1'] == ['hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1']
+  
+  At index 0 diff: 'hwmon:nct6798-test_journal_exists_before_fir0:pwm1' != 'hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1'
+  Left contains one more item: 'hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1'
+  
+  Full diff: (-: missing in left side, +: extra in left side)
+    [
+  +     'hwmon:nct6798-test_journal_exists_before_fir0:pwm1',
+        'hwmon:nct6798-test_partial_shutdown_keeps_on0:pwm1',
+    ]
+ERROR tests/test_service.py::test_set_config_validates_before_applying - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_set_config_persists_to_disk - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_saving_keeps_a_backup_of_the_previous_file - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_reload_picks_up_an_edited_file - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_override_and_release - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_master_switch_stops_driving_the_fans - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_import_of_a_bad_file_fails_cleanly - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_apply_import_disables_controls_it_could_not_map - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_calibration_measures_where_the_fan_stops_and_starts - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_calibration_needs_a_tachometer - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_status_listeners_are_called_each_tick - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_the_loop_takes_the_fan_back_after_calibration - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_two_calibrations_at_once_are_refused - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_calibration_waits_for_a_slow_fan_to_settle - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_failed_journal_save_prevents_hardware_writes - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_intentional_retention_keeps_original_recovery_record - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_failed_atomic_replacement_keeps_previous_record - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_rescan_preserves_unresolved_record_and_rejects_replacement - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_reload_failure_remains_visible_and_retryable - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_calibration_cleanup_failure_is_reported_and_retained - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_pause_cancels_calibration_and_restores_output - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_journal_lock_prevents_concurrent_recovery - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_dry_run_leaves_pending_records_and_hardware_untouched - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_preexisting_legacy_or_stale_records_are_kept_without_writes - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_failed_journal_update_after_restoration_preserves_recovery_record - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_master_pause_reports_failed_release - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_restore_isolates_unexpected_exception[shutdown] - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_restore_isolates_unexpected_exception[startup] - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_restore_does_not_catch_keyboard_interrupt - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_journaled_acquire_detects_replacement_before_any_write[None] - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_journaled_acquire_detects_replacement_before_any_write[1] - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_journaled_acquire_detects_replacement_before_any_write[2] - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_no_dbus_sighup_reloads_between_ticks - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_rescan_reports_failed_release_even_when_replay_recovers_it - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_reload_and_rescan_resubmit_same_target_and_preserve_original_journal[False] - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_reload_and_rescan_resubmit_same_target_and_preserve_original_journal[True] - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_replacement_cannot_use_cached_command_and_rescan_retains_record - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_manual_restoration_waits_without_losing_journal[True] - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_manual_restoration_waits_without_losing_journal[False] - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_manual_restore_requires_exact_raw_even_with_active_command_tolerance - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_settling_warnings_are_visible_without_rewriting_policy - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_rejected_manual_restore_reassertion_retries_before_cooldown - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_restart_does_not_restore_replacement_inserted_after_validation - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_calibration_handback_pending_until_blocked_worker_can_restore - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+ERROR tests/test_service.py::test_calibration_disappearance_preserves_recovery_across_restart - OSError: cannot lock ownership journal /tmp/tmp.aoixk2ZrOr/shared.json: [Errno 11] Resource temporarily unavailable
+=================== 1 failed, 15 passed, 45 errors in 2.81s ====================

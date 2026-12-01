@@ -112,7 +112,8 @@ def test_restore_original_duty_waits_for_readback(registry, monkeypatch, has_ena
         output.enable_path.write_text("1")
     else:
         output.enable_path.unlink()
-        output.enable_path = None
+        registry.discover()
+        output = registry.controls[output.id]
     output.path.write_text("73")
     output.set_percent(60)
     real_read = hwmon._read_int
@@ -155,15 +156,10 @@ def test_acquire_rejects_unreadable_original_mode(registry):
     assert not output.acquired
 
 
-def test_nvidia_release_failure_keeps_ownership_without_using_live_nvml(registry):
-    from unittest.mock import Mock
-
-    from fancontrol.hw.nvidia import NvidiaPwmOutput
+def test_nvidia_release_failure_keeps_ownership_without_using_live_nvml(mock_nvidia_output):
     from fancontrol.hw.nvml import NvmlError
 
-    nvml = Mock()
-    output = NvidiaPwmOutput(id="nvidia:GPU-example:pwm0", name="GPU fan",
-                             device=next(iter(registry.controls.values())).device, nvml=nvml)
+    output, nvml = mock_nvidia_output
     nvml.fan_control_policy.side_effect = NvmlError(3, "fan_control_policy")
     output.set_percent(50)
     nvml.set_fan_default.side_effect = NvmlError(4, "set_fan_default")
@@ -172,20 +168,19 @@ def test_nvidia_release_failure_keeps_ownership_without_using_live_nvml(registry
     assert output.acquired
 
     nvml.set_fan_default.side_effect = None
+    with pytest.raises(OSError, match="cannot verify automatic NVIDIA"):
+        output.release()
+    assert output.acquired and output.restore_pending
+    nvml.fan_control_policy.side_effect = None
+    nvml.fan_control_policy.return_value = 0
     output.release()
     assert not output.acquired
 
 
 
 @pytest.mark.parametrize("policy", [0, 1])
-def test_nvidia_restore_verifies_policy_and_manual_target(registry, policy):
-    from unittest.mock import Mock
-
-    from fancontrol.hw.nvidia import NvidiaPwmOutput
-
-    nvml = Mock()
-    output = NvidiaPwmOutput(id="nvidia:GPU-example:pwm0", name="GPU fan",
-                             device=next(iter(registry.controls.values())).device, nvml=nvml)
+def test_nvidia_restore_verifies_policy_and_manual_target(mock_nvidia_output, policy):
+    output, nvml = mock_nvidia_output
     nvml.fan_control_policy.side_effect = [policy, 1]
     nvml.fan_target_percent.return_value = 70
     output.set_percent(42)
@@ -208,15 +203,12 @@ def test_nvidia_restore_verifies_policy_and_manual_target(registry, policy):
 
 @pytest.mark.parametrize("setter_supported", [True, False])
 @pytest.mark.parametrize("readback", [0, 1, None, "error"])
-def test_nvidia_verifies_manual_policy_before_continuing(registry, setter_supported, readback):
+def test_nvidia_verifies_manual_policy_before_continuing(mock_nvidia_output, setter_supported, readback):
     from unittest.mock import Mock
 
-    from fancontrol.hw.nvidia import NvidiaPwmOutput
     from fancontrol.hw.nvml import NvmlError
 
-    nvml = Mock()
-    output = NvidiaPwmOutput(id="nvidia:GPU-example:pwm0", name="GPU fan",
-                             device=next(iter(registry.controls.values())).device, nvml=nvml)
+    output, nvml = mock_nvidia_output
     persist = Mock()
     output.track_ownership(persist, Mock())
     if not setter_supported:
@@ -241,15 +233,10 @@ def test_nvidia_verifies_manual_policy_before_continuing(registry, setter_suppor
     persist.assert_called_once_with(output)
 
 
-def test_nvidia_unsupported_policy_readback_logs_unverified_acceptance(registry, caplog):
-    from unittest.mock import Mock
-
-    from fancontrol.hw.nvidia import NvidiaPwmOutput
+def test_nvidia_unsupported_policy_readback_logs_unverified_acceptance(mock_nvidia_output, caplog):
     from fancontrol.hw.nvml import NvmlError
 
-    nvml = Mock()
-    output = NvidiaPwmOutput(id="nvidia:GPU-example:pwm0", name="GPU fan",
-                             device=next(iter(registry.controls.values())).device, nvml=nvml)
+    output, nvml = mock_nvidia_output
     nvml.fan_control_policy.side_effect = NvmlError(3, "get_policy")
     with caplog.at_level("INFO"):
         output.set_percent(55)
@@ -342,16 +329,11 @@ def test_hwmon_allows_a_ramp_and_reports_and_retries_persistent_mismatch(registr
     assert output.control_health()["retries"] == 1
 
 
-def test_nvidia_repeated_commands_still_reach_nvml(registry):
-    from unittest.mock import Mock
-
-    from fancontrol.hw.nvidia import NvidiaPwmOutput
+def test_nvidia_repeated_commands_still_reach_nvml(mock_nvidia_output):
     from fancontrol.hw.nvml import NvmlError
 
-    nvml = Mock()
+    output, nvml = mock_nvidia_output
     nvml.fan_control_policy.side_effect = NvmlError(3, "get_policy")
-    output = NvidiaPwmOutput(id="nvidia:GPU-example:pwm0", name="GPU fan",
-                             device=next(iter(registry.controls.values())).device, nvml=nvml)
     output.set_percent(55)
     output.set_percent(55)
     assert nvml.set_fan_percent.call_count == 2
@@ -520,3 +502,97 @@ def test_reacquisition_does_not_reuse_previous_feedback_or_command_time(registry
     assert health["feedback_at_monotonic"] is None
     assert health["reason"] == "waiting for PWM feedback"
     assert not health["healthy"]
+
+
+def test_acquisition_refuses_attribute_replaced_since_discovery(registry):
+    output = next(iter(registry.controls.values()))
+    old = output.enable_path.with_suffix(".old")
+    output.enable_path.rename(old)
+    output.enable_path.write_text("2")
+
+    with pytest.raises(OSError, match="registered output"):
+        output.set_percent(70)
+
+    assert not output.acquired
+    assert old.read_text().strip() == "2"
+    assert output.enable_path.read_text() == "2"
+
+
+def test_command_write_remains_bound_after_descriptor_is_pinned(registry, monkeypatch):
+    from pathlib import Path
+
+    output = next(iter(registry.controls.values()))
+    output.set_percent(60)
+    old = output.path.with_suffix(".old")
+    write = Path.write_text
+
+    def replace_after_pin(path, data, *args, **kwargs):
+        if path.parent == Path("/proc/self/fd") and path.resolve() == output.path:
+            output.path.rename(old)
+            write(output.path, "42")
+        return write(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", replace_after_pin)
+    with pytest.raises(OSError, match="identity changed"):
+        output.set_percent(70)
+
+    assert output.path.read_text() == "42"
+    assert old.read_text().strip() == "178"
+    assert output.restore_pending
+    assert not output.control_health()["healthy"]
+
+
+def test_nvidia_acquire_refuses_identity_change_after_journaling(mock_nvidia_output):
+    output, nvml = mock_nvidia_output
+    records = []
+
+    def record(acquired):
+        records.append(acquired.saved_state())
+        nvml.device_uuid.return_value = "GPU-replacement"
+
+    nvml.fan_control_policy.return_value = 0
+    output.track_ownership(record, lambda _: pytest.fail("cleared unresolved ownership"))
+    with pytest.raises(OSError, match="identity|registration"):
+        output.set_percent(60)
+    assert records == [{"policy": 0, "target": None, "identity": output._saved_identity}]
+    assert records[0]["identity"]["uuid"] == "GPU-example"
+    nvml.set_fan_control_policy.assert_not_called()
+    nvml.set_fan_percent.assert_not_called()
+    assert output.acquired and output.restore_pending
+
+
+@pytest.mark.parametrize("loss", ["uuid", "fan", "device-lost"])
+def test_nvidia_command_refuses_after_identity_loss(mock_nvidia_output, loss):
+    from fancontrol.hw.nvml import NvmlError
+
+    output, nvml = mock_nvidia_output
+    nvml.fan_control_policy.side_effect = [0, 1]
+    output.set_percent(60)
+    if loss == "uuid":
+        nvml.device_uuid.return_value = "GPU-replacement"
+    elif loss == "fan":
+        nvml.num_fans.return_value = 0
+    else:
+        nvml.device_uuid.side_effect = NvmlError(15, "mock identity unavailable")
+    with pytest.raises(OSError, match="identity|registration"):
+        output.set_percent(70)
+    nvml.set_fan_percent.assert_called_once_with(output.handle, 0, 60)
+    assert output.acquired and output.restore_pending
+
+
+def test_nvidia_restore_preserves_evidence_if_identity_changes_during_setter(mock_nvidia_output):
+    output, nvml = mock_nvidia_output
+    nvml.fan_control_policy.side_effect = [0, 1]
+    output.set_percent(60)
+    nvml.fan_control_policy.side_effect = None
+    nvml.fan_control_policy.return_value = 1
+
+    def change_identity(*_args):
+        nvml.device_uuid.return_value = "GPU-replacement"
+        nvml.fan_control_policy.return_value = 0
+
+    nvml.set_fan_default.side_effect = change_identity
+    output.track_ownership(lambda _: None, lambda _: pytest.fail("cleared unverified handback"))
+    with pytest.raises(OSError, match="identity|registration"):
+        output.release()
+    assert output.acquired and output.restore_pending

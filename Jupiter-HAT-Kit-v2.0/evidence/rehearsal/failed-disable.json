@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "error": "could not persist the master switch: [Errno 21] Is a directory: '/tmp/jupiter-hat-fake-_dhtob8j/candidate-only/candidate.json.tmp'",
+  "control_enabled": false,
+  "persisted": false,
+  "outputs": {}
+}

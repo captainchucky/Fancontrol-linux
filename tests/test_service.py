@@ -5,24 +5,17 @@ import time
 import pytest
 
 from fancontrol.core import config as config_module
-from fancontrol.daemon.service import FanControlService
 from fancontrol.importer.fancontrol_json import WIN_PREFIX
 
 from .test_importer import SAMPLE
 
 
 @pytest.fixture
-def service(registry, tmp_path):
-    svc = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+def service(registry, tmp_path, service_factory):
+    svc = service_factory(config_path=tmp_path / "config.json", registry=registry)
     svc.calibration_settle = 0.01
     svc.start()
-    yield svc
-    # Calibration runs on a worker. Keep its backend operations inside the
-    # test that started it, particularly around global hwmon fault injection.
-    if svc._calibration_thread is not None:
-        svc.stop()
-        svc._calibration_thread.join(timeout=2)
-        assert not svc._calibration_thread.is_alive()
+    return svc
 
 
 def test_start_bootstraps_and_writes_a_config(service, tmp_path):
@@ -217,6 +210,8 @@ def test_calibration_measures_where_the_fan_stops_and_starts(service, simulator)
     result = service.calibrate(control.id, wait=True)
 
     assert result["ok"] is True
+    assert result["outcome"] == "completed"
+    assert result["handback"] == "verified"
     # The simulated fan needs 12% to keep turning, so calibration has to find
     # the stop point just below that and suggest a minimum above it.
     assert result["stop_percent"] is not None
@@ -515,6 +510,7 @@ def test_reload_failure_remains_visible_and_retryable(service, monkeypatch):
 
     (output,) = _enable_outputs(service)
     service.tick()
+    original_config = service.get_config()
     new_config = service.get_config()
     new_config["controls"][0]["enabled"] = False
     service.config_path.write_text(json.dumps(new_config))
@@ -524,6 +520,7 @@ def test_reload_failure_remains_visible_and_retryable(service, monkeypatch):
         result = service.reload_config()
         assert not result["ok"]
         assert output.id in result["outputs"]
+        assert service.get_config() == original_config
         assert output.id in service.tick()["ownership_errors"]
 
     assert service.rescan()["ok"]
@@ -545,6 +542,8 @@ def test_calibration_cleanup_failure_is_reported_and_retained(service, monkeypat
         patch.setattr(hwmon, "_write_int", fail_restore)
         result = service.calibrate(control.id, wait=True)
         assert not result["ok"]
+        assert result["outcome"] == "completed"
+        assert result["handback"] == "unresolved"
         assert control.id not in service.engine.paused
         assert output.id in service.get_status()["ownership_errors"]
         assert not control.calibration
@@ -553,6 +552,7 @@ def test_calibration_cleanup_failure_is_reported_and_retained(service, monkeypat
     service.tick()
     assert not output.acquired
     assert not service._state_path.exists()
+    assert service.get_status()["calibration"][control.id]["handback"] == "verified"
 
 
 def test_pause_cancels_calibration_and_restores_output(service, monkeypatch):
@@ -570,27 +570,32 @@ def test_pause_cancels_calibration_and_restores_output(service, monkeypatch):
     assert writing.wait(2)
     assert not service.reload_config()["ok"]
     assert not service.rescan()["ok"]
-    assert service.set_control_enabled(False)["ok"]
+    result = service.set_control_enabled(False)
+    assert not result["ok"]
+    assert result["control_enabled"] is False
+    assert output.id in result["outputs"]
     service._calibration_thread.join(timeout=2)
     assert service.calibration[control.id]["state"] == "failed"
+    assert service.calibration[control.id]["outcome"] == "cancelled"
+    assert service.calibration[control.id]["handback"] == "verified"
     assert not output.acquired
     assert not service._state_path.exists()
 
 
-def test_journal_lock_prevents_concurrent_recovery(service, registry):
-    other = FanControlService(config_path=service.config_path, registry=registry)
+def test_journal_lock_prevents_concurrent_recovery(service_factory, service, registry):
+    other = service_factory(config_path=service.config_path, registry=registry)
     with pytest.raises(OSError, match="cannot lock ownership journal"):
         other.start()
 
 
-def test_dry_run_leaves_pending_records_and_hardware_untouched(service, registry):
+def test_dry_run_leaves_pending_records_and_hardware_untouched(service_factory, service, registry):
     (output,) = _enable_outputs(service)
     service.tick()
     service.config.settings.restore_on_exit = False
     assert service.shutdown()["ok"]
     before = service._state_path.read_bytes()
 
-    dry_run = FanControlService(config_path=service.config_path, registry=registry, read_only=True)
+    dry_run = service_factory(config_path=service.config_path, registry=registry, read_only=True)
     dry_run.start()
     _enable_outputs(dry_run)
     dry_run.tick()
@@ -600,7 +605,7 @@ def test_dry_run_leaves_pending_records_and_hardware_untouched(service, registry
     assert output.enable_path.read_text().strip() == "1"
 
 
-def test_preexisting_legacy_or_stale_records_are_kept_without_writes(service, registry):
+def test_preexisting_legacy_or_stale_records_are_kept_without_writes(service_factory, service, registry):
     (output,) = _enable_outputs(service)
     service.tick()
     service.config.settings.restore_on_exit = False
@@ -610,7 +615,7 @@ def test_preexisting_legacy_or_stale_records_are_kept_without_writes(service, re
             "hwmon:old:pwm1": {"enable": 2, "value": 30},
             "bad-entry": 1}
     service._state_path.write_text(json.dumps(held))
-    restarted = FanControlService(config_path=service.config_path, registry=registry)
+    restarted = service_factory(config_path=service.config_path, registry=registry)
     restarted.start()
     _enable_outputs(restarted)
 
@@ -659,7 +664,7 @@ def test_master_pause_reports_failed_release(service, monkeypatch):
 
 
 @pytest.mark.parametrize("operation", ["shutdown", "startup"])
-def test_restore_isolates_unexpected_exception(service, monkeypatch, operation):
+def test_restore_isolates_unexpected_exception(service_factory, service, monkeypatch, operation):
     from fancontrol.hw import hwmon
 
     first, second = _enable_outputs(service, count=2)
@@ -677,7 +682,7 @@ def test_restore_isolates_unexpected_exception(service, monkeypatch, operation):
 
     monkeypatch.setattr(hwmon, "_write_int", fail_first)
     if operation == "startup":
-        service = FanControlService(config_path=service.config_path, registry=service.registry)
+        service = service_factory(config_path=service.config_path, registry=service.registry)
         service.start()
         assert service.get_status()["ownership_errors"] == {
             first.id: "driver adapter failed unexpectedly"
@@ -711,7 +716,8 @@ def test_journaled_acquire_detects_replacement_before_any_write(service, monkeyp
     (output,) = _enable_outputs(service)
     if original_mode is None:
         output.enable_path.unlink()
-        output.enable_path = None
+        assert service.rescan()["ok"]
+        (output,) = _enable_outputs(service)
     else:
         output.enable_path.write_text(str(original_mode))
     original_save = state.save
@@ -982,3 +988,356 @@ def test_rejected_manual_restore_reassertion_retries_before_cooldown(service, mo
     output.path.write_text("90")
     output.release_before(hwmon.time.monotonic())
     assert not service._state_path.exists()
+
+
+def test_restart_does_not_restore_replacement_inserted_after_validation(service_factory, service, monkeypatch):
+    from fancontrol.hw import hwmon
+
+    (output,) = _enable_outputs(service)
+    output.set_percent(60)
+    journal = service._state_path
+    original = json.loads(journal.read_text())
+    service._journal_lock.close()
+    original_write = hwmon._write_int
+    previous_mode = output.enable_path.with_suffix(".old")
+
+    def replace_before_restore(path, value):
+        if path == output.enable_path and value == 2 and not previous_mode.exists():
+            path.rename(previous_mode)
+            path.write_text("0")
+        return original_write(path, value)
+
+    monkeypatch.setattr(hwmon, "_write_int", replace_before_restore)
+    restarted = service_factory(config_path=service.config_path, registry=service.registry)
+    restarted.start()
+
+    assert output.enable_path.read_text() == "0"
+    assert previous_mode.read_text().strip() == "1"
+    assert json.loads(journal.read_text()) == original
+    assert "identity changed" in restarted.get_status()["ownership_errors"][output.id]
+    assert not restarted.shutdown()["ok"]
+    restarted._journal_lock.close()
+
+
+def test_calibration_handback_pending_until_blocked_worker_can_restore(service, monkeypatch):
+    (output,) = _enable_outputs(service)
+    control = service.config.controls[0]
+    reading, unblock = threading.Event(), threading.Event()
+
+    def settle(_fan):
+        reading.set()
+        assert unblock.wait(2)
+        return 1000
+
+    monkeypatch.setattr(service, "_settled_rpm", settle)
+    assert service.calibrate(control.id)["ok"]
+    try:
+        assert reading.wait(2)
+        assert service.get_status()["calibration"][control.id]["handback"] == "pending"
+        result = service.set_control_enabled(False)
+        assert result["ok"] is False
+        assert result["control_enabled"] is False
+        assert "pending" in result["outputs"][output.id]
+        status = service.get_status()
+        assert status["calibration"][control.id]["state"] == "running"
+        assert status["calibration"][control.id]["cancel_requested"]
+        assert status["calibration"][control.id]["handback"] == "pending"
+        assert output.id in status["ownership_errors"]
+        assert output.enable_path.read_text().strip() == "1"
+        assert output.id in json.loads(service._state_path.read_text())
+    finally:
+        unblock.set()
+        service._calibration_thread.join(2)
+    assert not service._calibration_thread.is_alive()
+    report = service.get_status()["calibration"][control.id]
+    assert (report["outcome"], report["handback"]) == ("cancelled", "verified")
+    assert not service.get_status()["ownership_errors"]
+    assert output.enable_path.read_text().strip() == "2"
+    assert service.set_control_enabled(False)["ok"]
+
+
+def test_calibration_disappearance_preserves_recovery_across_restart(service_factory, service, monkeypatch):
+    (output,) = _enable_outputs(service)
+    control = service.config.controls[0]
+    unavailable = output.path.with_suffix(".unavailable")
+
+    def disappear(_fan):
+        output.path.rename(unavailable)
+        return 1000
+
+    monkeypatch.setattr(service, "_settled_rpm", disappear)
+    report = service.calibrate(control.id, wait=True)
+    assert not report["ok"]
+    assert (report["outcome"], report["handback"]) == ("failed", "unresolved")
+    assert report["handback_error"]
+    journal = service._state_path
+    before = journal.read_bytes()
+    assert output.id in json.loads(before)
+    service._journal_lock.close()
+
+    restarted = service_factory(config_path=service.config_path, registry=service.registry)
+    restarted.start()
+    assert restarted.get_status()["ownership_errors"][output.id] == "output is missing"
+    assert journal.read_bytes() == before
+    assert output.enable_path.read_text().strip() == "1"
+
+    unavailable.rename(output.path)
+    assert restarted.rescan()["ok"]
+    assert not journal.exists()
+    assert output.enable_path.read_text().strip() == "2"
+    assert restarted.shutdown()["ok"]
+
+
+def test_saved_updates_are_accepted_and_survive_clean_restart(service, service_factory):
+    config = service.get_config()
+    config["controls"][0]["enabled"] = True
+    assert service.set_config(config)["persisted"]
+    assert service.get_status()["configuration"]["active_matches_accepted"]
+    service.tick()
+    assert service.shutdown()["ok"]
+
+    restarted = service_factory(config_path=service.config_path, registry=service.registry)
+    restarted.start()
+    assert restarted.get_config() == config
+    assert not restarted.get_status()["configuration"]["reconciliation_required"]
+    assert restarted.tick()["controls"][config["controls"][0]["id"]]["command_accepted"]
+
+
+def test_restart_interlock_remains_when_disable_cannot_write_either_file(
+    service, service_factory, monkeypatch,
+):
+    config = service.get_config()
+    selected = config["controls"][0]
+    selected["enabled"] = True
+    assert service.set_config(config)["ok"]
+    service.tick()
+
+    def deny_write(*_args, **_kwargs):
+        raise OSError("storage is read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_module, "_write_json", deny_write)
+        result = service.set_control_enabled(False)
+        assert not result["ok"] and not result["persisted"] and not result["control_enabled"]
+        assert service.registry.controls[selected["output_id"]].enable_path.read_text().strip() == "2"
+        assert service.shutdown()["ok"]
+    assert config_module.load(service.config_path).settings.control_enabled
+
+    restarted = service_factory(config_path=service.config_path, registry=service.registry)
+    restarted.start()
+    status = restarted.tick()
+    assert status["configuration"]["reconciliation_required"]
+    assert not restarted.get_config()["settings"]["control_enabled"]
+    assert not restarted.set_control_enabled(True)["ok"]
+    assert not restarted.set_config(config, save=False)["ok"]
+    assert not restarted.reload_config()["ok"]
+    assert restarted.save_config()["persisted"]
+    assert not config_module.load(service.config_path).settings.control_enabled
+    assert restarted.set_control_enabled(True)["persisted"]
+    assert restarted.tick()["controls"][selected["id"]]["command_accepted"]
+
+
+def test_reload_acceptance_write_failure_preserves_active_configuration(service, monkeypatch):
+    original = service.get_config()
+    edited = config_module.Config.from_dict(original)
+    edited.settings.update_interval = 5
+    config_module.save(edited, service.config_path)
+
+    def deny_acceptance(*_args, **_kwargs):
+        raise OSError("acceptance file cannot be saved")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_module, "save_acceptance", deny_acceptance)
+        result = service.reload_config()
+    assert not result["ok"] and not result["persisted"]
+    assert service.get_config() == original
+    status = service.get_status()["configuration"]
+    assert status["active_matches_accepted"]
+    assert not status["active_matches_persisted"]
+    assert "acceptance file" in status["persistence_error"]
+    assert service.reload_config()["persisted"]
+    assert service.get_config() == edited.to_dict()
+
+
+def test_unsaved_update_is_distinguished_from_accepted_disk_state(service):
+    config = service.get_config()
+    config["settings"]["update_interval"] = 4
+    assert service.set_config(config, save=False) == {"ok": True, "persisted": False}
+    assert service.get_config() == config
+    status = service.get_status()["configuration"]
+    assert not status["active_matches_accepted"] and not status["active_matches_persisted"]
+    assert service.save_config()["persisted"]
+    assert service.get_status()["configuration"]["active_matches_accepted"]
+
+
+def test_corrupt_acceptance_record_requires_disabled_reconciliation(service, service_factory):
+    saved = service.get_config()
+    assert service.shutdown()["ok"]
+    service._acceptance_path.write_text("invalid")
+    restarted = service_factory(config_path=service.config_path, registry=service.registry)
+    restarted.start()
+    assert restarted.get_status()["configuration"]["reconciliation_required"]
+    assert not restarted.set_config(saved)["ok"]
+    saved["settings"]["control_enabled"] = False
+    assert restarted.set_config(saved)["persisted"]
+    assert not restarted.get_status()["configuration"]["reconciliation_required"]
+    assert not config_module.load(restarted.config_path).settings.control_enabled
+
+
+def test_master_enable_is_rolled_back_when_acceptance_save_fails(service, monkeypatch):
+    assert service.set_control_enabled(False)["persisted"]
+
+    def deny_acceptance(*_args, **_kwargs):
+        raise OSError("acceptance write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_module, "save_acceptance", deny_acceptance)
+        result = service.set_control_enabled(True)
+    assert not result["ok"] and not result["persisted"] and not result["control_enabled"]
+    assert config_module.load(service.config_path).settings.control_enabled
+    assert not service.reload_config()["ok"]
+    assert not service.get_config()["settings"]["control_enabled"]
+    assert service.save_config()["persisted"]
+    assert not config_module.load(service.config_path).settings.control_enabled
+
+
+def test_journal_syncs_parent_after_publication_and_removal(tmp_path, monkeypatch):
+    import stat
+
+    from fancontrol.daemon import state
+
+    path = tmp_path / "new" / "nested" / "journal.json"
+    calls = []
+    fsync = state.os.fsync
+    replace = state.os.replace
+    unlink = type(path).unlink
+
+    def record_sync(fd):
+        calls.append("directory-sync" if stat.S_ISDIR(state.os.fstat(fd).st_mode) else "file-sync")
+        fsync(fd)
+
+    def record_replace(source, destination):
+        calls.append("publish")
+        replace(source, destination)
+
+    def record_unlink(target, *args, **kwargs):
+        if target == path:
+            calls.append("remove")
+        return unlink(target, *args, **kwargs)
+
+    monkeypatch.setattr(state.os, "fsync", record_sync)
+    monkeypatch.setattr(state.os, "replace", record_replace)
+    monkeypatch.setattr(type(path), "unlink", record_unlink)
+    state.save({"first": {}}, path)
+    assert calls[-3:] == ["file-sync", "publish", "directory-sync"]
+    assert calls.count("directory-sync") >= 3
+    calls.clear()
+    state.save({"second": {}}, path)
+    assert calls[-3:] == ["file-sync", "publish", "directory-sync"]
+    calls.clear()
+    state.save({}, path)
+    assert calls == ["remove", "directory-sync"]
+    assert not path.exists()
+
+
+def test_journal_directory_sync_failure_blocks_acquisition(service, monkeypatch):
+    from fancontrol.daemon import state
+
+    (output,) = _enable_outputs(service)
+    original_sync = state._sync_directory
+    journal = service._state_path
+
+    def fail_publication(path):
+        if path == journal.parent and journal.exists():
+            raise OSError("injected directory sync failure")
+        original_sync(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "_sync_directory", fail_publication)
+        status = service.tick()
+        assert "injected directory sync failure" in next(iter(status["controls"].values()))["error"]
+        assert journal.exists()  # Publication was visible, but not acknowledged as durable.
+        assert not output.acquired
+        assert output.enable_path.read_text().strip() == "2"
+    service.tick()
+    assert output.acquired
+    assert service.shutdown()["ok"]
+
+
+def test_journal_removal_sync_failure_reports_incomplete_restoration(service, monkeypatch):
+    from fancontrol.daemon import state
+
+    (output,) = _enable_outputs(service)
+    service.tick()
+    journal = service._state_path
+    original_sync = state._sync_directory
+
+    def fail_removal(path):
+        if path == journal.parent and not journal.exists():
+            raise OSError("injected removal directory sync failure")
+        original_sync(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "_sync_directory", fail_removal)
+        result = service.shutdown()
+        assert not result["ok"]
+        assert "removal directory sync failure" in result["outputs"][output.id]
+        assert output.enable_path.read_text().strip() == "2"
+        assert output.restore_pending and output.id in service._held
+    assert service.shutdown()["ok"]
+    assert not journal.exists()
+
+
+@pytest.mark.parametrize("case", ["normal", "legacy", "missing", "changed", "record-mismatch"])
+def test_nvidia_restart_recovery_verifies_original_registration(
+    service_factory, mock_nvidia_output, tmp_path, monkeypatch, case,
+):
+    from dataclasses import replace
+
+    from fancontrol.hw.registry import HardwareRegistry
+
+    template, nvml = mock_nvidia_output
+    available = True
+    registry = HardwareRegistry(backends=[])
+
+    def discover():
+        registry.controls = {template.id: replace(template)} if available else {}
+
+    def set_policy(_handle, _fan, value):
+        nvml.fan_control_policy.return_value = value
+
+    nvml.fan_control_policy.return_value = 0
+    nvml.set_fan_control_policy.side_effect = set_policy
+    nvml.set_fan_default.side_effect = lambda handle, fan: set_policy(handle, fan, 0)
+    monkeypatch.setattr(registry, "discover", discover)
+
+    previous = service_factory(config_path=tmp_path / "config.json", registry=registry)
+    previous.start()
+    registry.controls[template.id].set_percent(65)
+    journal = previous._state_path
+    records = json.loads(journal.read_text())
+    assert records[template.id]["identity"]["uuid"] == "GPU-example"
+    previous._journal_lock.close()
+
+    if case == "legacy":
+        records[template.id].pop("identity")
+        journal.write_text(json.dumps(records))
+    elif case == "missing":
+        available = False
+    elif case == "changed":
+        nvml.device_uuid.return_value = "GPU-replacement"
+    elif case == "record-mismatch":
+        records[template.id]["identity"]["uuid"] = "GPU-unrelated"
+        journal.write_text(json.dumps(records))
+    before = journal.read_bytes()
+
+    restarted = service_factory(config_path=previous.config_path, registry=registry)
+    restarted.start()
+    if case in ("normal", "legacy"):
+        nvml.set_fan_default.assert_called_once()
+        assert not journal.exists()
+        assert not restarted.get_status()["ownership_errors"]
+    else:
+        nvml.set_fan_default.assert_not_called()
+        assert journal.read_bytes() == before
+        assert template.id in restarted.get_status()["ownership_errors"]

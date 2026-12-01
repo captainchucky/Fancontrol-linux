@@ -1,0 +1,269 @@
+--- a/fancontrol/core/engine.py
++++ b/fancontrol/core/engine.py
+@@ -127,12 +127,25 @@
+     # ------------------------------------------------------------------
+     # configuration
+ 
+-    def set_config(self, config: Config) -> dict[str, str]:
++    def protection_blocks_config(self, config: Config) -> bool:
++        """Keep the bindings and recovery policy that govern an active demand."""
++        return config != self.config and (
++            bool(self._critical_state.triggers)
++            or any(runtime.safety.reasons or runtime.safety.phase != "normal"
++                   for runtime in self.runtime.values())
++        )
++
++    def set_config(self, config: Config, *,
++                   verify_handback: Callable[[], dict[str, str]] | None = None) -> dict[str, str]:
+         """Swap the configuration in, releasing controls that are gone."""
+ 
+         old_outputs = {c.output_id for c in self.config.controls if c.enabled}
+         new_outputs = {c.output_id for c in config.controls if c.enabled}
+         errors = self.registry.release_all(old_outputs - new_outputs)
++        if verify_handback is not None:
++            errors.update(verify_handback())
++        if errors:
++            return errors
+ 
+         for output in self.registry.controls.values():
+             output.invalidate_command_cache()
+--- a/fancontrol/daemon/service.py
++++ b/fancontrol/daemon/service.py
+@@ -469,22 +469,33 @@
+             return fail("configuration is not valid", problems=problems)
+ 
+         with self._lock:
+-            if self._calibrating():
+-                return fail("a calibration is running")
+-            if (self._watchdogs.has_open_session()
+-                    and new_config.settings.watchdog_seconds != self.config.settings.watchdog_seconds):
+-                return fail("pause protected outputs before changing watchdog duration")
+-            self._watchdogs.preflight()
+-            self.config = new_config
+-            errors = self.engine.set_config(new_config) if self.engine is not None else {}
+-            errors.update(self._watchdogs.idle())
++            result = self._apply_config(new_config)
++            if not result["ok"]:
++                return result
+             if save:
+                 try:
+                     config_module.save(new_config, self.config_path)
+                 except OSError as exc:
+-                    return fail(f"configuration applied but not saved: {exc}", outputs=errors)
++                    return fail(f"configuration applied but not saved: {exc}")
++        return ok()
++
++    def _apply_config(self, config: Config) -> dict[str, Any]:
++        """Validate the live transition with the service lock held."""
++        if self._calibrating():
++            return fail("a calibration is running")
++        if self.engine is not None and self.engine.protection_blocks_config(config):
++            return fail("configuration change blocked until emergency cooling has recovered")
++        if (self._watchdogs.has_open_session()
++                and config.settings.watchdog_seconds != self.config.settings.watchdog_seconds):
++            return fail("pause protected outputs before changing watchdog duration")
++        self._watchdogs.preflight()
++        if self.engine is None:
++            errors = self._watchdogs.idle()
++        else:
++            errors = self.engine.set_config(config, verify_handback=self._watchdogs.idle)
+         if errors:
+-            return fail("configuration applied with incomplete output restoration", outputs=errors)
++            return fail("configuration unchanged after incomplete output restoration", outputs=errors)
++        self.config = config
+         return ok()
+ 
+     def save_config(self) -> dict[str, Any]:
+@@ -501,21 +512,12 @@
+                 return fail("a calibration is running")
+             try:
+                 new_config = config_module.load(self.config_path)
+-            except ValueError as exc:
++            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                 return fail(str(exc))
+             problems = validate(new_config)
+             if problems:
+                 return fail("configuration on disk is not valid", problems=problems)
+-            if (self._watchdogs.has_open_session()
+-                    and new_config.settings.watchdog_seconds != self.config.settings.watchdog_seconds):
+-                return fail("pause protected outputs before changing watchdog duration")
+-            self._watchdogs.preflight()
+-            self.config = new_config
+-            errors = self.engine.set_config(new_config) if self.engine is not None else {}
+-            errors.update(self._watchdogs.idle())
+-        if errors:
+-            return fail("configuration reloaded with incomplete output restoration", outputs=errors)
+-        return ok()
++            return self._apply_config(new_config)
+ 
+     def rescan(self) -> dict[str, Any]:
+         """Restore before discarding backend handles, then retry journal recovery."""
+--- a/tests/test_service.py
++++ b/tests/test_service.py
+@@ -515,6 +515,7 @@
+ 
+     (output,) = _enable_outputs(service)
+     service.tick()
++    original_config = service.get_config()
+     new_config = service.get_config()
+     new_config["controls"][0]["enabled"] = False
+     service.config_path.write_text(json.dumps(new_config))
+@@ -524,6 +525,7 @@
+         result = service.reload_config()
+         assert not result["ok"]
+         assert output.id in result["outputs"]
++        assert service.get_config() == original_config
+         assert output.id in service.tick()["ownership_errors"]
+ 
+     assert service.rescan()["ok"]
+--- a/tests/test_safety_checkpoint.py
++++ b/tests/test_safety_checkpoint.py
+@@ -295,3 +295,148 @@
+     assert set(records) == {output_id}
+     assert service.shutdown()["ok"]
+     assert not journal.exists()
++
++
++@pytest.mark.parametrize("trigger", ["critical", "failsafe"])
++@pytest.mark.parametrize("edit", [
++    "threshold", "limits", "curve", "replace-sensor", "remove-sensor",
++    "remove-control", "replace-control", "replace-output", "invalid",
++])
++def test_reload_preserves_active_emergency_bindings(rig, monkeypatch, trigger, edit):
++    registry, path, journal, output_id, sensor_id, start = rig
++    service = start()
++    sensor = registry.temps[sensor_id]
++    sensor.path.write_text("95000" if trigger == "critical" else "-273000")
++    assert service.tick()["controls"]["control"]["safety"]["state"] == trigger
++    before_config = service.get_config()
++    before_journal = journal.read_bytes()
++    output = registry.controls[output_id]
++
++    pending = config_module.load(path)
++    control = pending.controls[0]
++    other_sensor = next(key for key in registry.temps if key != sensor_id)
++    if edit == "threshold":
++        pending.settings.critical_temperature = 0
++    elif edit == "limits":
++        control.safety_max_percent = 70
++    elif edit == "curve":
++        pending.curves[0].points[1].percent = 30
++    elif edit == "replace-sensor":
++        pending.curves[0].sensor_id = other_sensor
++    elif edit == "remove-sensor":
++        control.curve_id = ""
++        pending.curves.clear()
++    elif edit == "remove-control":
++        pending.controls.clear()
++    elif edit == "replace-control":
++        control.id = "replacement"
++    elif edit == "replace-output":
++        control.output_id = next(key for key in registry.controls if key != output_id)
++    else:
++        pending.settings.emergency_hysteresis = -1
++    config_module.save(pending, path)
++
++    writes = []
++    write = hwmon._write_int
++
++    def capture(attr, raw):
++        writes.append((attr, raw))
++        return write(attr, raw)
++
++    monkeypatch.setattr(hwmon, "_write_int", capture)
++    result = service.reload_config()
++    assert not result["ok"]
++    expected_error = "not valid" if edit == "invalid" else "emergency cooling"
++    assert expected_error in result["error"]
++    assert service.get_config() == before_config
++    assert journal.read_bytes() == before_journal
++    assert not writes
++    entry = service.tick()["controls"]["control"]
++    assert entry["safety"]["state"] == trigger
++    assert output.enable_path.read_text().strip() == "1"
++
++
++def test_set_config_cannot_bypass_emergency_reload_guard(rig):
++    registry, _, journal, _, sensor_id, start = rig
++    service = start()
++    registry.temps[sensor_id].path.write_text("95000")
++    service.tick()
++    original = service.get_config()
++    recovery = journal.read_bytes()
++    changed = service.get_config()
++    changed["settings"]["critical_temperature"] = 110
++    assert not service.set_config(changed, save=False)["ok"]
++    assert service.get_config() == original
++    assert journal.read_bytes() == recovery
++    assert service.tick()["controls"]["control"]["safety"]["state"] == "critical"
++
++
++@pytest.mark.parametrize("trigger", ["critical", "failsafe"])
++def test_same_config_reload_restarts_emergency_recovery_dwell(rig, trigger):
++    registry, path, _, _, sensor_id, start = rig
++    config = config_module.load(path)
++    config.settings.emergency_recovery_seconds = 3
++    config.settings.update_interval = 1
++    config_module.save(config, path)
++    service = start()
++    now = 0.0
++    service._watchdogs.clock = lambda: now
++    service._watchdogs.boot_clock = lambda: now
++    sensor = registry.temps[sensor_id]
++
++    def safety():
++        return service.tick()["controls"]["control"]["safety"]["state"]
++
++    sensor.path.write_text("95000" if trigger == "critical" else "-273000")
++    assert safety() == trigger
++    sensor.path.write_text("40000")
++    for now in (1, 2, 3):
++        assert safety() == trigger
++
++    assert service.reload_config()["ok"]
++    for now in (4, 5, 6):
++        assert safety() == trigger
++    now = 7
++    assert safety() in ("normal", "recovery")
++    for now in range(8, 30):
++        if safety() == "normal":
++            break
++    else:
++        pytest.fail("emergency step-down did not complete")
++    edited = config_module.load(path)
++    edited.settings.critical_temperature = 85
++    config_module.save(edited, path)
++    assert service.reload_config()["ok"]
++    sensor.path.write_text("87000")
++    now += 1
++    assert safety() == "critical"
++
++
++def test_reload_does_not_clear_fault_after_incomplete_emergency_handback(rig, monkeypatch):
++    registry, _, journal, output_id, sensor_id, start = rig
++    service = start()
++    output = registry.controls[output_id]
++    sensor = registry.temps[sensor_id]
++    sensor.path.write_text("95000")
++    assert service.tick()["controls"]["control"]["safety"]["state"] == "critical"
++    write = hwmon._write_int
++    monkeypatch.setattr(hwmon, "_write_int", lambda path, value: (
++        False if path in (output.path, output.enable_path) else write(path, value)
++    ))
++    for _ in range(3):
++        # Invalidate deduplication to inject successive failed safety submissions.
++        output.invalidate_command_cache()
++        service.tick()
++    before_journal = journal.read_bytes()
++    assert service.get_status()["ownership_errors"][output_id]
++    assert json.loads(before_journal)["safety:" + output_id]["phase"] == "fault"
++    assert service.reload_config()["ok"]
++    assert journal.read_bytes() == before_journal
++    assert service.get_status()["ownership_errors"][output_id]
++    assert service.tick()["controls"]["control"]["safety_fault"]
++    assert not service.set_control_enabled(False)["ok"]
++    assert output.enable_path.read_text().strip() == "1"
++    monkeypatch.setattr(hwmon, "_write_int", write)
++    assert service.set_control_enabled(False)["ok"]
++    assert output.enable_path.read_text().strip() == "2"
++    assert "safety:" + output_id in json.loads(journal.read_text())

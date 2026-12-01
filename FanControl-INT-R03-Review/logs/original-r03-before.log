@@ -1,0 +1,112 @@
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 9 items / 7 deselected / 2 selected
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_replacement_between_identity_check_and_mode_write[acquire] FAILED [ 50%]
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_replacement_between_identity_check_and_mode_write[restore] FAILED [100%]
+
+=================================== FAILURES ===================================
+_______ test_replacement_between_identity_check_and_mode_write[acquire] ________
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7fa120352a50>, PosixPath('/tmp/pytest-of-stuart/pytest-70/test_r...n_ident0:pwm1', 'hwmon:nct6798-test_replacement_between_ident0:temp1', <function rig.<locals>.start at 0x7fa12016c510>)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa1203c3100>
+operation = 'acquire'
+
+    @pytest.mark.parametrize("operation", ["acquire", "restore"])
+    def test_replacement_between_identity_check_and_mode_write(rig, monkeypatch, operation):
+        registry, _, journal, output_id, _, start = rig
+        service = start()
+        output = registry.controls[output_id]
+        if operation == "restore":
+            service.tick()
+            assert output.enable_path.read_text().strip() == "1"
+        original_write = hwmon._write_int
+        mutation = 1 if operation == "acquire" else 2
+        replacement = False
+    
+        def replace_then_write(path, value):
+            nonlocal replacement
+            if not replacement and path == output.enable_path and value == mutation:
+                replacement = True
+                path.rename(path.with_suffix(".former"))
+                path.write_text("0")
+            return original_write(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", replace_then_write)
+        if operation == "acquire":
+            service.tick()
+        else:
+            service.set_control_enabled(False)
+        assert replacement
+>       assert output.enable_path.read_text().strip() == "0", (
+            f"replacement mode was mutated during {operation}: {output.enable_path.read_text()!r}; "
+            f"journal exists={journal.exists()}"
+        )
+E       AssertionError: replacement mode was mutated during acquire: '1\n'; journal exists=True
+E       assert '1' == '0'
+E         
+E         - 0
+E         + 1
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:56: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  fancontrol.core.engine:engine.py:514 cannot drive hwmon:nct6798-test_replacement_between_ident0:pwm1: hwmon:nct6798-test_replacement_between_ident0:pwm1 no longer identifies the acquired output
+_______ test_replacement_between_identity_check_and_mode_write[restore] ________
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7fa12013c690>, PosixPath('/tmp/pytest-of-stuart/pytest-70/test_r...n_ident1:pwm1', 'hwmon:nct6798-test_replacement_between_ident1:temp1', <function rig.<locals>.start at 0x7fa1201a1850>)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa1203c3490>
+operation = 'restore'
+
+    @pytest.mark.parametrize("operation", ["acquire", "restore"])
+    def test_replacement_between_identity_check_and_mode_write(rig, monkeypatch, operation):
+        registry, _, journal, output_id, _, start = rig
+        service = start()
+        output = registry.controls[output_id]
+        if operation == "restore":
+            service.tick()
+            assert output.enable_path.read_text().strip() == "1"
+        original_write = hwmon._write_int
+        mutation = 1 if operation == "acquire" else 2
+        replacement = False
+    
+        def replace_then_write(path, value):
+            nonlocal replacement
+            if not replacement and path == output.enable_path and value == mutation:
+                replacement = True
+                path.rename(path.with_suffix(".former"))
+                path.write_text("0")
+            return original_write(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", replace_then_write)
+        if operation == "acquire":
+            service.tick()
+        else:
+            service.set_control_enabled(False)
+        assert replacement
+>       assert output.enable_path.read_text().strip() == "0", (
+            f"replacement mode was mutated during {operation}: {output.enable_path.read_text()!r}; "
+            f"journal exists={journal.exists()}"
+        )
+E       AssertionError: replacement mode was mutated during restore: '2\n'; journal exists=False
+E       assert '2' == '0'
+E         
+E         - 0
+E         + 2
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:56: AssertionError
+- generated xml file: /home/stuart/Fancontrol-linux/FanControl-INT-R03-Review/logs/original-r03-before.xml -
+=========================== short test summary info ============================
+FAILED FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_replacement_between_identity_check_and_mode_write[acquire] - AssertionError: replacement mode was mutated during acquire: '1\n'; journal exists=True
+assert '1' == '0'
+  
+  - 0
+  + 1
+FAILED FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_replacement_between_identity_check_and_mode_write[restore] - AssertionError: replacement mode was mutated during restore: '2\n'; journal exists=False
+assert '2' == '0'
+  
+  - 0
+  + 2
+======================= 2 failed, 7 deselected in 0.11s ========================

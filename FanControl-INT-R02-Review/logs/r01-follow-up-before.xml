@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.087" timestamp="2026-11-29T17:32:26.240028+00:00" hostname="Jupiter"><testcase classname="tests.test_watchdog" name="test_zero_lease_fault_save_failure_keeps_restart_latched" time="0.006"><failure message="AssertionError: assert ''">machine = (&lt;tests.test_watchdog.FakeWatchdogs object at 0x7f3ce478d940&gt;, &lt;function machine.&lt;locals&gt;.start at 0x7f3ce46d8eb0&gt;, PosixPath('/tmp/pytest-of-stuart/pytest-63/test_zero_lease_fault_save_fai0/acquired.json'))
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7f3ce469f820&gt;
+
+    def test_zero_lease_fault_save_failure_keeps_restart_latched(machine, monkeypatch):
+        from fancontrol.daemon import state
+    
+        fake, start, journal = machine
+        previous = start()
+        first, _ = enable(previous)
+        key = previous._watchdogs.key(first)
+        previous.config.settings.watchdog_seconds = 0
+        previous.tick()
+        original_save = state.save
+    
+        def fail_fault_save(records, path):
+            if path == journal and records.get(key, {}).get("fault"):
+                raise OSError("injected fault journal save failure")
+            original_save(records, path)
+    
+        with monkeypatch.context() as patch:
+            patch.setattr(state, "save", fail_fault_save)
+            first.watchdog.path.write_text("60")
+            assert previous.tick()["watchdogs"][key]["fault"]
+        assert "fault" not in json.loads(journal.read_text())[key]
+        previous._journal_lock.close()
+        first.watchdog.path.write_text("0")
+    
+        before = list(fake.calls)
+        restarted = start()
+&gt;       assert restarted.get_status()["watchdogs"][key]["fault"]
+E       AssertionError: assert ''
+
+tests/test_watchdog.py:861: AssertionError</failure></testcase></testsuite></testsuites>

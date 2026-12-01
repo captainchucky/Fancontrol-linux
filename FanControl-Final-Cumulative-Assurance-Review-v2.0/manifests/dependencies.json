@@ -1,0 +1,46 @@
+{
+  "source_build": {
+    "requires": [
+      "setuptools>=64"
+    ],
+    "build-backend": "setuptools.build_meta"
+  },
+  "version": "1.1.1",
+  "python": ">=3.10",
+  "python_runtime": [],
+  "python_optional": {
+    "daemon": [
+      "dasbus>=1.6"
+    ],
+    "gui": [
+      "PySide6>=6.5"
+    ],
+    "dev": [
+      "pytest>=7"
+    ]
+  },
+  "platform_requirements": {
+    "daemon_session": [
+      "Linux",
+      "procfs with /proc/self/fd usable for hwmon",
+      "dasbus and PyGObject/Gio with compatible GLib",
+      "dbus-run-session and local Unix sockets for isolated rehearsal"
+    ],
+    "full_tests": [
+      "Qt offscreen platform",
+      "PySide6 including QtNetwork",
+      "pytest",
+      "stable temporary filesystem"
+    ],
+    "jupiter_initial_acceptance": [
+      "verified nct6687 and registration",
+      "independent read-only hwmon monitoring",
+      "nvidia-smi for read-only GPU telemetry if selected by signed profile",
+      "systemctl for service preflight",
+      "NVIDIA fan control excluded",
+      "watchdog disabled",
+      "calibration disabled"
+    ]
+  },
+  "observed_versions_file": "observed-test-environment.txt"
+}

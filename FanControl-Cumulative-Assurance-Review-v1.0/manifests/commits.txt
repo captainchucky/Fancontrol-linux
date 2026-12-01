@@ -1,0 +1,7 @@
+d036f9d Upstream v1.1.1 baseline
+af95f07 Verify fan restoration and journal output ownership
+33ef753 Suppress redundant hwmon PWM commands
+47d06a3 Integrate verified device-level kernel watchdog leases
+b4f42ea Model PWM convergence and enforce fresh watchdog feedback
+c8135a71b77a73a00b5465ca8ce65f1a785920d4 Prioritize emergency cooling and persist verified recovery state
+7bc404cd0c90a1e052ffda6b5ceffcb97561e746 Candidate tree and reconstructed tree

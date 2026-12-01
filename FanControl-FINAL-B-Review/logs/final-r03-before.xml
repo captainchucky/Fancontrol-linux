@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.083" timestamp="2026-11-29T22:15:09.892547+00:00" hostname="Jupiter"><testcase classname="FanControl-FINAL-B-Review.probes.test_residual_assurance" name="test_dual_zero_lease_fault_save_failure_must_not_permit_replay" time="0.009"><failure message="AssertionError: ('', 2, '2', False)&#10;assert ('')">machine = (&lt;tests.test_watchdog.FakeWatchdogs object at 0x7fd0ec5d86e0&gt;, &lt;function machine.&lt;locals&gt;.start at 0x7fd0ec5e75e0&gt;, PosixPath('/tmp/pytest-of-stuart/pytest-81/test_dual_zero_lease_fault_sav0/acquired.json'))
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fd0ec5d0050&gt;
+
+    def test_dual_zero_lease_fault_save_failure_must_not_permit_replay(machine, monkeypatch):
+        fake, start, journal = machine
+        previous = start()
+        first, second = enable(previous)
+        key = previous._watchdogs.key(first)
+        previous.config.settings.watchdog_seconds = 0
+        previous.tick()
+        saves = []
+    
+        def unavailable(records, path):
+            saves.append(path.name)
+            raise OSError("injected loss of both fault persistence paths")
+    
+        with monkeypatch.context() as patch:
+            patch.setattr(state, "save", unavailable)
+            first.watchdog.path.write_text("60")
+            assert previous.tick()["watchdogs"][key]["fault"]
+        assert set(saves) == {journal.name, journal.name + ".zero-lease-faults"}
+        assert "fault" not in json.loads(journal.read_text())[key]
+        previous._journal_lock.close()
+        first.watchdog.path.write_text("0")
+    
+        before = len(fake.calls)
+        restarted = start()
+        observed = (restarted.get_status()["watchdogs"][key]["fault"],
+                    len(fake.calls) - before, first.enable_path.read_text().strip(), journal.exists())
+&gt;       assert observed[0] and observed[1:] == (0, "1", True), observed
+E       AssertionError: ('', 2, '2', False)
+E       assert ('')
+
+FanControl-FINAL-B-Review/probes/test_residual_assurance.py:45: AssertionError</failure></testcase></testsuite></testsuites>

@@ -1,0 +1,44 @@
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+plugins: anyio-4.16.0
+collecting ... collected 9 items / 8 deselected / 1 selected
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation FAILED [100%]
+
+=================================== FAILURES ===================================
+__ test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation ___
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7fa40f4227b0>, PosixPath('/tmp/pytest-of-stuart/pytest-64/test_m...ecks_fi0:pwm1', 'hwmon:nct6798-test_master_enable_rechecks_fi0:temp1', <function rig.<locals>.start at 0x7fa40f3240f0>)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fa40f3203e0>
+
+    def test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation(rig, monkeypatch):
+        registry, _, _, output_id, _, start = rig
+        service = start()
+        output = registry.controls[output_id]
+        control = service.config.controls[0]
+        control.safety_min_percent, control.safety_max_percent = 40, 70
+        output.path.write_text("128")  # In-range firmware value at the earlier gate.
+        output.path.write_text("97")  # Autonomous change after the gate.
+        original = hwmon._write_int
+        manual_raw = []
+    
+        def record_mode_write(path, value):
+            if path == output.enable_path and value == 1:
+                manual_raw.append(int(output.path.read_text()))
+            return original(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", record_mode_write)
+        service.tick()
+>       assert not manual_raw or 102 <= manual_raw[0] <= 178, manual_raw
+E       AssertionError: [97]
+E       assert (not [97] or 102 <= 97)
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:177: AssertionError
+- generated xml file: /home/stuart/Fancontrol-linux/FanControl-INT-R02-Review/logs/r02-original-before.xml -
+=========================== short test summary info ============================
+FAILED FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation - AssertionError: [97]
+assert (not [97] or 102 <= 97)
+======================= 1 failed, 8 deselected in 0.04s ========================

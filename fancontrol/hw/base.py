@@ -18,6 +18,10 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 
+class StartingPwmError(OSError):
+    """The observed duty prevents acquisition under explicit PWM bounds."""
+
+
 def sanitize(part: str) -> str:
     """Make a string safe to embed in an identifier."""
 
@@ -172,6 +176,15 @@ class PwmOutput:
     def set_safety_percent(self, percent: float) -> None:
         """Apply a critical-temperature or failsafe target."""
         self.set_percent(percent)
+
+    def check_starting_pwm(self, bounds: tuple[float, float]) -> None:
+        """Check whether the current duty permits acquisition, where supported."""
+
+    def set_bounded_percent(self, percent: float, bounds: tuple[float, float], *, safety: bool) -> None:
+        if safety:
+            self.set_safety_percent(percent)
+        else:
+            self.set_percent(percent)
 
     def acquire(self) -> None:
         """Remember the firmware's settings and switch to manual control."""

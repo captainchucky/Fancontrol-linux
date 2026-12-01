@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="2" time="0.132" timestamp="2026-11-29T21:40:59.644797+00:00" hostname="Jupiter"><testcase classname="FanControl-FINAL-A-Review.probes.test_residual_assurance" name="test_rejected_critical_disable_survives_on_disk_and_loads_after_restart" time="0.006"><failure message="AssertionError: (False, 0, 'interrupted safety cooling; verify firmware handback')&#10;assert (False)">rig = (&lt;fancontrol.hw.registry.HardwareRegistry object at 0x7f9700984ad0&gt;, PosixPath('/tmp/pytest-of-stuart/pytest-80/test_r...disable0:pwm1', 'hwmon:nct6798-test_rejected_critical_disable0:temp1', &lt;function rig.&lt;locals&gt;.start at 0x7f9700981a60&gt;)
+
+    def test_rejected_critical_disable_survives_on_disk_and_loads_after_restart(rig):
+        registry, path, journal, output_id, sensor_id, start = rig
+        previous = start()
+        output = registry.controls[output_id]
+        registry.temps[sensor_id].path.write_text("95000")
+        assert previous.tick()["critical"]
+        rejected = config_module.load(path)
+        rejected.settings.critical_temperature = 0
+        config_module.save(rejected, path)
+        assert not previous.reload_config()["ok"]
+        assert previous.config.settings.critical_temperature &gt; 0
+        before = json.loads(journal.read_text())
+        previous._journal_lock.close()
+    
+        restarted = start()
+        status = restarted.tick()
+        after = json.loads(journal.read_text())
+        assert after[output_id] == before[output_id]
+        assert after["safety:" + output_id]["identity"] == before["safety:" + output_id]["identity"]
+        assert after["safety:" + output_id]["phase"] == "fault"
+        assert status["controls"]["control"]["safety_fault"]
+        assert output.enable_path.read_text().strip() == "1"
+&gt;       assert status["critical"] and restarted.config.settings.critical_temperature &gt; 0, (
+            status["critical"], restarted.config.settings.critical_temperature,
+            status["controls"]["control"]["safety_fault"],
+        )
+E       AssertionError: (False, 0, 'interrupted safety cooling; verify firmware handback')
+E       assert (False)
+
+FanControl-FINAL-A-Review/probes/test_residual_assurance.py:70: AssertionError</failure></testcase><testcase classname="FanControl-FINAL-A-Review.probes.test_residual_assurance" name="test_master_disable_save_failure_is_reported_and_does_not_reenable_after_restart" time="0.005"><failure message="AssertionError: ({'ok': True, 'control_enabled': False}, True, True)&#10;assert (not True)">rig = (&lt;fancontrol.hw.registry.HardwareRegistry object at 0x7f9700bdce10&gt;, PosixPath('/tmp/pytest-of-stuart/pytest-80/test_m...e_failu0:pwm1', 'hwmon:nct6798-test_master_disable_save_failu0:temp1', &lt;function rig.&lt;locals&gt;.start at 0x7f9700982a30&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7f9700d97ce0&gt;
+
+    def test_master_disable_save_failure_is_reported_and_does_not_reenable_after_restart(rig, monkeypatch):
+        registry, path, journal, output_id, _, start = rig
+        previous = start()
+        output = registry.controls[output_id]
+        previous.tick()
+        assert output.acquired
+        with monkeypatch.context() as patch:
+            def fail_save(*_):
+                raise OSError("injected config persistence failure")
+            patch.setattr(config_module, "save", fail_save)
+            result = previous.set_control_enabled(False)
+        assert not journal.exists() and output.enable_path.read_text().strip() == "2"
+        assert config_module.load(path).settings.control_enabled
+        previous._journal_lock.close()
+        restarted = start()
+        restarted.tick()
+&gt;       assert not result["ok"] and not registry.controls[output_id].acquired, (
+            result, restarted.config.settings.control_enabled, registry.controls[output_id].acquired,
+        )
+E       AssertionError: ({'ok': True, 'control_enabled': False}, True, True)
+E       assert (not True)
+
+FanControl-FINAL-A-Review/probes/test_residual_assurance.py:92: AssertionError</failure></testcase></testsuite></testsuites>

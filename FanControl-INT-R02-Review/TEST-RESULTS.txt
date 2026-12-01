@@ -1,0 +1,19 @@
+INT-R02 and INT-R01 follow-up results
+Pinned baseline: c8135a71b77a73a00b5465ca8ce65f1a785920d4
+
+Run                                        Passed  Failed  Errors  Skipped
+INT-R01 fault-save probe before follow-up       0       1       0        0
+INT-R01 fault-save probe with follow-up         1       0       0        0
+Original INT-R02 probe before correction       0       1       0        0
+Original INT-R02 probe with correction         1       0       0        0
+Original INT-R01 restart probe, final          1       0       0        0
+Targeted watchdog and safety suite, final    112       0       0        0
+Complete application suite, final            634       0       0        0
+
+Original probe selections deselected 8 unrelated probes per command.
+Follow-up selections deselected 57 other watchdog tests.
+Initial targeted run: 109 passed, 3 failed on an overbroad journal assertion.
+Initial full run: 632 passed, 2 failed on out-of-range legacy fixture setup.
+See the review for the fixture adjustments and logs/ for original tracebacks,
+complete final execution logs and JUnit XML. Full execution used Python
+3.15.2, pytest 9.2.0, offscreen Qt and private D-Bus with fake hwmon.

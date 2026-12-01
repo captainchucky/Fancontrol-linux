@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.042" timestamp="2026-11-29T17:32:26.449877+00:00" hostname="Jupiter"><testcase classname="FanControl-Cumulative-Assurance-Review-v1.0.tests.test_fault_probes" name="test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation" time="0.003"><failure message="AssertionError: [97]&#10;assert (not [97] or 102 &lt;= 97)">rig = (&lt;fancontrol.hw.registry.HardwareRegistry object at 0x7fa40f4227b0&gt;, PosixPath('/tmp/pytest-of-stuart/pytest-64/test_m...ecks_fi0:pwm1', 'hwmon:nct6798-test_master_enable_rechecks_fi0:temp1', &lt;function rig.&lt;locals&gt;.start at 0x7fa40f3240f0&gt;)
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fa40f3203e0&gt;
+
+    def test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation(rig, monkeypatch):
+        registry, _, _, output_id, _, start = rig
+        service = start()
+        output = registry.controls[output_id]
+        control = service.config.controls[0]
+        control.safety_min_percent, control.safety_max_percent = 40, 70
+        output.path.write_text("128")  # In-range firmware value at the earlier gate.
+        output.path.write_text("97")  # Autonomous change after the gate.
+        original = hwmon._write_int
+        manual_raw = []
+    
+        def record_mode_write(path, value):
+            if path == output.enable_path and value == 1:
+                manual_raw.append(int(output.path.read_text()))
+            return original(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", record_mode_write)
+        service.tick()
+&gt;       assert not manual_raw or 102 &lt;= manual_raw[0] &lt;= 178, manual_raw
+E       AssertionError: [97]
+E       assert (not [97] or 102 &lt;= 97)
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:177: AssertionError</failure></testcase></testsuite></testsuites>

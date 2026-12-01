@@ -1,0 +1,7 @@
+headless 0
+full 0
+private-dbus 0
+repeat-1 0
+repeat-2 0
+shuffled-72103 0
+shared-journal 1

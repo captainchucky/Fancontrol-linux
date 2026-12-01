@@ -1,0 +1,3 @@
+c8135a71b77a73a00b5465ca8ce65f1a785920d4
+7bc404cd0c90a1e052ffda6b5ceffcb97561e746
+Prioritize emergency cooling and persist verified recovery state

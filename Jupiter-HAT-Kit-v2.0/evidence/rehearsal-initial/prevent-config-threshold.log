@@ -1,0 +1,4 @@
+usage: prepare_config.py [-h] --sys-root SYS_ROOT --profile PROFILE
+                         --output OUTPUT --idle-duty IDLE_DUTY
+                         [--physical-read-only]
+prepare_config.py: error: required approved threshold is missing: cpu.max_c

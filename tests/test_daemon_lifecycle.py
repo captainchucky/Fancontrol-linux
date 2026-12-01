@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -41,21 +42,35 @@ def _helper_env() -> dict[str, str]:
 
     source = str(Path(fancontrol.__file__).resolve().parent.parent)
     paths = [source, *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep))]
-    return {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
+    for key in ("DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS", "NOTIFY_SOCKET"):
+        env.pop(key, None)
+    return env
 
 
-@pytest.fixture(scope="module")
-def lifecycle(tmp_path_factory):
+@pytest.fixture(scope="module", params=[False, True], ids=["ordinary", "zero-lease"])
+def lifecycle(tmp_path_factory, request):
     workdir = tmp_path_factory.mktemp("lifecycle")
-    completed = subprocess.run(
-        ["dbus-run-session", "--", sys.executable, str(HELPER), str(workdir)],
-        capture_output=True, text=True, timeout=180,
+    extra = ["--watchdog-capable"] if request.param else []
+    with subprocess.Popen(
+        ["dbus-run-session", "--", sys.executable, str(HELPER), str(workdir), *extra],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
         cwd=str(Path(__file__).resolve().parent.parent),
         env=_helper_env(),
-    )
-    if completed.returncode != 0 or not completed.stdout.strip():
-        pytest.fail(f"helper failed: {completed.returncode}\n{completed.stderr[-2000:]}")
-    return json.loads(completed.stdout.strip().splitlines()[-1])
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=180)
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate(timeout=5)
+            raise
+    if process.returncode != 0 or not stdout.strip():
+        pytest.fail(f"helper failed: {process.returncode}\n{stdout}\n{stderr}")
+    return {**json.loads(stdout.strip().splitlines()[-1]),
+            "watchdog_capable": request.param}
 
 
 def test_the_daemon_publishes_itself(lifecycle):
@@ -81,6 +96,7 @@ def test_the_firmware_gets_the_fan_back(lifecycle):
     """The part that actually matters: a stuck fan is a hot machine."""
 
     assert lifecycle["enable_after_stop"] == "2"
+    assert lifecycle["shutdown_state_removed"] is True
 
 
 def test_it_says_so_in_the_log(lifecycle):
@@ -94,6 +110,8 @@ def test_it_says_so_in_the_log(lifecycle):
 def test_a_held_output_is_recorded_while_running(lifecycle):
     assert lifecycle["crash_enable_while_running"] == "1"
     assert lifecycle["crash_state_file_written"] is True
+    seconds = list(lifecycle["crash_watchdog_markers"].values())
+    assert seconds == ([0] if lifecycle["watchdog_capable"] else [])
 
 
 def test_killing_it_leaves_the_fan_pinned(lifecycle):
@@ -107,3 +125,6 @@ def test_the_next_start_hands_the_fan_back(lifecycle):
 
     assert lifecycle["crash_enable_after_recovery"] == "2"
     assert "held by a previous run" in lifecycle["crash_recovery_log"]
+    assert lifecycle["crash_state_removed_after_recovery"] is True
+    if lifecycle["watchdog_capable"]:
+        assert lifecycle["watchdog_after_recovery"] == "0"

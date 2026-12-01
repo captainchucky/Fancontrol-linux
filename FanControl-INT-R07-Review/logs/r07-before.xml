@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.060" timestamp="2026-11-29T20:47:56.930971+00:00" hostname="Jupiter"><testcase classname="FanControl-Cumulative-Assurance-Review-v1.0.tests.test_fault_probes" name="test_renewal_with_unverified_zero_rpm_before_settling" time="0.006"><failure message="assert [12, 12] == [12]&#10;  &#10;  Left contains one more item: 12&#10;  &#10;  Full diff: (-: missing in left side, +: extra in left side)&#10;    [&#10;        12,&#10;  +     12,&#10;    ]">machine = (&lt;tests.test_watchdog.FakeWatchdogs object at 0x7f0a2d0de660&gt;, &lt;function machine.&lt;locals&gt;.start at 0x7f0a2ce419b0&gt;, PosixPath('/tmp/pytest-of-stuart/pytest-77/test_renewal_with_unverified_z0/acquired.json'))
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7f0a2cf168b0&gt;
+
+    def test_renewal_with_unverified_zero_rpm_before_settling(machine, monkeypatch):
+        fake, start, _ = machine
+        service = start()
+        output, other = enable(service)
+        service.tick()
+        fake.advance(6)
+        control = next(c for c in service.config.controls if c.output_id == output.id)
+        fan = service.registry.fans[control.fan_sensor_id]
+        monkeypatch.setattr(fan, "read", lambda: 0)
+        control.manual_percent = 70
+        original = hwmon._write_int
+    
+        def no_pwm_convergence(path, value):
+            return True if path == output.path else original(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", no_pwm_convergence)
+        result = service.tick()["controls"][control.id]
+        assert result["rpm"] == 0 and result["health"]["state"] != "settled", result
+&gt;       assert fake.writes(output.watchdog.path) == [12]
+E       assert [12, 12] == [12]
+E         
+E         Left contains one more item: 12
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E           [
+E               12,
+E         +     12,
+E           ]
+
+FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:112: AssertionError</failure></testcase></testsuite></testsuites>

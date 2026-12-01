@@ -1,0 +1,1 @@
+Patch applied cleanly to git archive of pinned HEAD. Every manifest SHA-256 matched.

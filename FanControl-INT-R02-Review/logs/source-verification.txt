@@ -1,0 +1,1 @@
+Sequential and cumulative patches applied cleanly and matched every tracked source file SHA-256. No executable mode changes.

@@ -1,0 +1,16 @@
+FINAL-A simulated verification
+Original reviewed tree: 67e9de4592fb46a1024759edb962949938328dbb
+Corrected tree: b1ea3f393a8c49ad8a9a3105af627b5068778c0d
+
+Selection                                Passed  Failed  Errors  Skipped
+Original FINAL-R01/R02 on reviewed tree        0       2       0        0
+Original FINAL-R01/R02 on corrected tree       2       0       0        0
+Original INT-R01 through INT-R07 probes         8       0       0        0
+Targeted lifecycle and watchdog suite         264       0       0        0
+Complete suite before added enable test       687       0       0        0
+Complete final application suite              688       0       0        0
+
+The original INT-R08 isolation setup is retained and exercised in the
+targeted and full suite. Python 3.15.2, pytest 9.2.0, Qt offscreen, simulated
+hwmon and private D-Bus. See logs/ for baseline tracebacks and all JUnit XML.
+Original INT-R08 inherited-state reproduction on FINAL-A: 67 passed.

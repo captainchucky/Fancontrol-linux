@@ -1,0 +1,247 @@
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 7 items
+
+../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_dual_zero_lease_fault_save_failure_must_not_permit_replay FAILED [ 14%]
+../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_rejected_critical_disable_survives_on_disk_and_loads_after_restart FAILED [ 28%]
+../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_master_disable_save_failure_is_reported_and_does_not_reenable_after_restart FAILED [ 42%]
+../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_nvidia_ordinary_restore_refuses_changed_uuid FAILED [ 57%]
+../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_nvidia_restore_retains_ownership_when_driver_reports_device_lost PASSED [ 71%]
+../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_unmonitored_watchdog_renewal_does_not_claim_rotation PASSED [ 85%]
+../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_unsupported_pwm_feedback_zero_is_classified_as_permitted_stop PASSED [100%]
+
+=================================== FAILURES ===================================
+________ test_dual_zero_lease_fault_save_failure_must_not_permit_replay ________
+
+machine = (<tests.test_watchdog.FakeWatchdogs object at 0x7f32dd157b60>, <function machine.<locals>.start at 0x7f32dc6f9010>, PosixPath('/tmp/pytest-of-stuart/pytest-79/test_dual_zero_lease_fault_sav0/acquired.json'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f32dc764640>
+
+    def test_dual_zero_lease_fault_save_failure_must_not_permit_replay(machine, monkeypatch):
+        fake, start, journal = machine
+        previous = start()
+        first, second = enable(previous)
+        key = previous._watchdogs.key(first)
+        previous.config.settings.watchdog_seconds = 0
+        previous.tick()
+        saves = []
+    
+        def unavailable(records, path):
+            saves.append(path.name)
+            raise OSError("injected loss of both fault persistence paths")
+    
+        with monkeypatch.context() as patch:
+            patch.setattr(state, "save", unavailable)
+            first.watchdog.path.write_text("60")
+            assert previous.tick()["watchdogs"][key]["fault"]
+        assert set(saves) == {journal.name, journal.name + ".zero-lease-faults"}
+        assert "fault" not in json.loads(journal.read_text())[key]
+        previous._journal_lock.close()
+        first.watchdog.path.write_text("0")
+    
+        before = len(fake.calls)
+        restarted = start()
+        observed = (restarted.get_status()["watchdogs"][key]["fault"],
+                    len(fake.calls) - before, first.enable_path.read_text().strip(), journal.exists())
+>       assert observed[0] and observed[1:] == (0, "1", True), observed
+E       AssertionError: ('', 2, '2', False)
+E       assert ('')
+
+/home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py:45: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    fancontrol.daemon.watchdog:watchdog.py:112 watchdog:nct6687-test_dual_zero_lease_fault_sav0: watchdog already armed; exclusive ownership is unknown; protected outputs require explicit recovery
+ERROR    fancontrol.daemon.watchdog:watchdog.py:118 watchdog:nct6687-test_dual_zero_lease_fault_sav0: could not persist zero-lease ownership fault
+Traceback (most recent call last):
+  File "/tmp/tmp.rKknrreLLg/cumulative/fancontrol/daemon/watchdog.py", line 180, in check
+    raise OSError("watchdog already armed; exclusive ownership is unknown")
+OSError: watchdog already armed; exclusive ownership is unknown
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.rKknrreLLg/cumulative/fancontrol/daemon/watchdog.py", line 116, in fault
+    self.save({**self.journal(), key: {**marker, "fault": lease.fault}})
+    ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.rKknrreLLg/cumulative/fancontrol/daemon/service.py", line 175, in _save_held
+    state.save(held, self._state_path)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py", line 30, in unavailable
+    raise OSError("injected loss of both fault persistence paths")
+OSError: injected loss of both fault persistence paths
+ERROR    fancontrol.daemon.watchdog:watchdog.py:122 watchdog:nct6687-test_dual_zero_lease_fault_sav0: could not persist backup zero-lease ownership fault
+Traceback (most recent call last):
+  File "/tmp/tmp.rKknrreLLg/cumulative/fancontrol/daemon/watchdog.py", line 180, in check
+    raise OSError("watchdog already armed; exclusive ownership is unknown")
+OSError: watchdog already armed; exclusive ownership is unknown
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.rKknrreLLg/cumulative/fancontrol/daemon/watchdog.py", line 116, in fault
+    self.save({**self.journal(), key: {**marker, "fault": lease.fault}})
+    ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.rKknrreLLg/cumulative/fancontrol/daemon/service.py", line 175, in _save_held
+    state.save(held, self._state_path)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py", line 30, in unavailable
+    raise OSError("injected loss of both fault persistence paths")
+OSError: injected loss of both fault persistence paths
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/tmp/tmp.rKknrreLLg/cumulative/fancontrol/daemon/watchdog.py", line 120, in fault
+    self.save_fault_backup(key, marker, lease.fault)
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/tmp.rKknrreLLg/cumulative/fancontrol/daemon/service.py", line 192, in _save_fault_backup
+    state.save({**backups, key: {"marker": marker, "fault": reason}}, self._fault_backup_path)
+    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py", line 30, in unavailable
+    raise OSError("injected loss of both fault persistence paths")
+OSError: injected loss of both fault persistence paths
+WARNING  fancontrol.core.engine:engine.py:551 cannot drive hwmon:nct6687-test_dual_zero_lease_fault_sav0:pwm1: watchdog already armed; exclusive ownership is unknown
+WARNING  fancontrol.core.engine:engine.py:551 cannot drive hwmon:nct6687-test_dual_zero_lease_fault_sav0:pwm2: watchdog:nct6687-test_dual_zero_lease_fault_sav0: watchdog already armed; exclusive ownership is unknown
+WARNING  fancontrol.daemon.service:service.py:170 hwmon:nct6687-test_dual_zero_lease_fault_sav0:pwm1 was still held by a previous run; restored its saved settings
+WARNING  fancontrol.daemon.service:service.py:170 hwmon:nct6687-test_dual_zero_lease_fault_sav0:pwm2 was still held by a previous run; restored its saved settings
+___ test_rejected_critical_disable_survives_on_disk_and_loads_after_restart ____
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7f32dc695bd0>, PosixPath('/tmp/pytest-of-stuart/pytest-79/test_r...disable0:pwm1', 'hwmon:nct6798-test_rejected_critical_disable0:temp1', <function rig.<locals>.start at 0x7f32dc6fb8a0>)
+
+    def test_rejected_critical_disable_survives_on_disk_and_loads_after_restart(rig):
+        registry, path, journal, output_id, sensor_id, start = rig
+        previous = start()
+        output = registry.controls[output_id]
+        registry.temps[sensor_id].path.write_text("95000")
+        assert previous.tick()["critical"]
+        rejected = config_module.load(path)
+        rejected.settings.critical_temperature = 0
+        config_module.save(rejected, path)
+        assert not previous.reload_config()["ok"]
+        assert previous.config.settings.critical_temperature > 0
+        before = journal.read_bytes()
+        previous._journal_lock.close()
+    
+        restarted = start()
+        status = restarted.tick()
+>       assert journal.read_bytes() == before
+E       assert b'{"safety:hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"boot_id": "223a585c-e7ff-4c98-a4a3-7fcdcc57d891", "identity": {"backend": "hwmon", "registration": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837]}, "reason": "interrupted safety cooling; verify firmware handback", "phase": "fault"}, "hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"enable": 2, "value": 128, "identity": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837], "boot_id": "223a585c-e7ff-4c98-a4a3-7fcdcc57d891"}}' == b'{"safety:hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"boot_id": "223a585c-e7ff-4c98-a4a3-7fcdcc57d891", "identity": {"backend": "hwmon", "registration": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837]}, "reason": "interrupted safety cooling; verify firmware handback", "phase": "intent"}, "hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"enable": 2, "value": 128, "identity": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837], "boot_id": "223a585c-e7ff-4c98-a4a3-7fcdcc57d891"}}'
+E         
+E         At index 443 diff: b'f' != b'i'
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E           (b'{"safety:hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"boot_id": "2'
+E            b'23a585c-e7ff-4c98-a4a3-7fcdcc57d891", "identity": {"backend": "hwmon", "regi'
+E            b'stration": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0'
+E            b'/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejec'
+E            b'ted_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837]}, "reason": "in'
+E         -  b'terrupted safety cooling; verify firmware handback", "phase": "intent"}, "hw'
+E         ?                                                                   ^^^^^
+E         +  b'terrupted safety cooling; verify firmware handback", "phase": "fault"}, "hwm'
+E         ?                                                                   ^^^^        +
+E         -  b'mon:nct6798-test_rejected_critical_disable0:pwm1": {"enable": 2, "value": 12'
+E         ?    -
+E         +  b'on:nct6798-test_rejected_critical_disable0:pwm1": {"enable": 2, "value": 128'
+E         ?                                                                               +
+E         -  b'8, "identity": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disa'
+E         ?    -
+E         +  b', "identity": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disab'
+E         ?                                                                               +
+E         -  b'ble0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_r'
+E         ?    -
+E         +  b'le0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_re'
+E         ?                                                                               +
+E         -  b'ejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837], "boot_id":'
+E         ?    -
+E         +  b'jected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837], "boot_id": '
+E         ?                                                                               +
+E         -  b' "223a585c-e7ff-4c98-a4a3-7fcdcc57d891"}}')
+E         ?    -
+E         +  b'"223a585c-e7ff-4c98-a4a3-7fcdcc57d891"}}')
+
+/home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py:64: AssertionError
+_ test_master_disable_save_failure_is_reported_and_does_not_reenable_after_restart _
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7f32dc6c4180>, PosixPath('/tmp/pytest-of-stuart/pytest-79/test_m...e_failu0:pwm1', 'hwmon:nct6798-test_master_disable_save_failu0:temp1', <function rig.<locals>.start at 0x7f32dc6b0510>)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f32dc7169c0>
+
+    def test_master_disable_save_failure_is_reported_and_does_not_reenable_after_restart(rig, monkeypatch):
+        registry, path, journal, output_id, _, start = rig
+        previous = start()
+        output = registry.controls[output_id]
+        previous.tick()
+        assert output.acquired
+        with monkeypatch.context() as patch:
+            def fail_save(*_):
+                raise OSError("injected config persistence failure")
+            patch.setattr(config_module, "save", fail_save)
+            result = previous.set_control_enabled(False)
+        assert not journal.exists() and output.enable_path.read_text().strip() == "2"
+        assert config_module.load(path).settings.control_enabled
+        previous._journal_lock.close()
+        restarted = start()
+        restarted.tick()
+>       assert not result["ok"] and not registry.controls[output_id].acquired, (
+            result, restarted.config.settings.control_enabled, registry.controls[output_id].acquired,
+        )
+E       AssertionError: ({'ok': True, 'control_enabled': False}, True, True)
+E       assert (not True)
+
+/home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py:89: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  fancontrol.daemon.service:service.py:698 could not persist the master switch: injected config persistence failure
+______________ test_nvidia_ordinary_restore_refuses_changed_uuid _______________
+
+nvidia_output = (NvidiaPwmOutput(id='nvidia:GPU-original:pwm0', name='Mock GPU fan', device=DeviceInfo(key='GPU-original', chip='nvidi...e, _saved_policy=0, _saved_target=None, _submitted_percent=None, _verify_on_submit=False), <Mock id='139856423671792'>)
+
+    def test_nvidia_ordinary_restore_refuses_changed_uuid(nvidia_output):
+        output, nvml = nvidia_output
+        output.set_percent(60)
+        nvml.device_uuid.return_value = "GPU-replacement"
+>       with pytest.raises(OSError, match="identity|registration"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE OSError
+
+/home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py:116: Failed
+- generated xml file: /home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/logs/residual.xml -
+=========================== short test summary info ============================
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_dual_zero_lease_fault_save_failure_must_not_permit_replay - AssertionError: ('', 2, '2', False)
+assert ('')
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_rejected_critical_disable_survives_on_disk_and_loads_after_restart - assert b'{"safety:hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"boot_id": "223a585c-e7ff-4c98-a4a3-7fcdcc57d891", "identity": {"backend": "hwmon", "registration": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837]}, "reason": "interrupted safety cooling; verify firmware handback", "phase": "fault"}, "hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"enable": 2, "value": 128, "identity": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837], "boot_id": "223a585c-e7ff-4c98-a4a3-7fcdcc57d891"}}' == b'{"safety:hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"boot_id": "223a585c-e7ff-4c98-a4a3-7fcdcc57d891", "identity": {"backend": "hwmon", "registration": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837]}, "reason": "interrupted safety cooling; verify firmware handback", "phase": "intent"}, "hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"enable": 2, "value": 128, "identity": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837], "boot_id": "223a585c-e7ff-4c98-a4a3-7fcdcc57d891"}}'
+  
+  At index 443 diff: b'f' != b'i'
+  
+  Full diff: (-: missing in left side, +: extra in left side)
+    (b'{"safety:hwmon:nct6798-test_rejected_critical_disable0:pwm1": {"boot_id": "2'
+     b'23a585c-e7ff-4c98-a4a3-7fcdcc57d891", "identity": {"backend": "hwmon", "regi'
+     b'stration": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disable0'
+     b'/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_rejec'
+     b'ted_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837]}, "reason": "in'
+  -  b'terrupted safety cooling; verify firmware handback", "phase": "intent"}, "hw'
+  ?                                                                   ^^^^^
+  +  b'terrupted safety cooling; verify firmware handback", "phase": "fault"}, "hwm'
+  ?                                                                   ^^^^        +
+  -  b'mon:nct6798-test_rejected_critical_disable0:pwm1": {"enable": 2, "value": 12'
+  ?    -
+  +  b'on:nct6798-test_rejected_critical_disable0:pwm1": {"enable": 2, "value": 128'
+  ?                                                                               +
+  -  b'8, "identity": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disa'
+  ?    -
+  +  b', "identity": ["/tmp/pytest-of-stuart/pytest-79/test_rejected_critical_disab'
+  ?                                                                               +
+  -  b'ble0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_r'
+  ?    -
+  +  b'le0/hwmon/hwmon0/pwm1", 51, 970836, "/tmp/pytest-of-stuart/pytest-79/test_re'
+  ?                                                                               +
+  -  b'ejected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837], "boot_id":'
+  ?    -
+  +  b'jected_critical_disable0/hwmon/hwmon0/pwm1_enable", 51, 970837], "boot_id": '
+  ?                                                                               +
+  -  b' "223a585c-e7ff-4c98-a4a3-7fcdcc57d891"}}')
+  ?    -
+  +  b'"223a585c-e7ff-4c98-a4a3-7fcdcc57d891"}}')
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_master_disable_save_failure_is_reported_and_does_not_reenable_after_restart - AssertionError: ({'ok': True, 'control_enabled': False}, True, True)
+assert (not True)
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Final-Cumulative-Assurance-Review-v2.0/probes/test_residual_assurance.py::test_nvidia_ordinary_restore_refuses_changed_uuid - Failed: DID NOT RAISE OSError
+========================= 4 failed, 3 passed in 0.18s ==========================

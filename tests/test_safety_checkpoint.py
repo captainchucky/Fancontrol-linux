@@ -8,14 +8,13 @@ import pytest
 from fancontrol.core import config as config_module
 from fancontrol.core.models import Config
 from fancontrol.daemon import state
-from fancontrol.daemon.service import FanControlService
 from fancontrol.hw import hwmon
 
 from .test_engine import build
 
 
 @pytest.fixture
-def rig(registry, tmp_path, monkeypatch):
+def rig(service_factory, registry, tmp_path, monkeypatch):
     config, output_id, sensor_id = build(registry)
     path = tmp_path / "config.json"
     journal = tmp_path / "state.json"
@@ -23,7 +22,7 @@ def rig(registry, tmp_path, monkeypatch):
     config_module.save(config, path)
 
     def start(**kwargs):
-        service = FanControlService(config_path=path, registry=registry, **kwargs)
+        service = service_factory(config_path=path, registry=registry, **kwargs)
         service.start()
         return service
 
@@ -31,7 +30,7 @@ def rig(registry, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("damage", [None, "missing", "replacement", "fault-save"])
-def test_terminal_safety_fault_blocks_restart_and_requires_verified_offline_ack(rig, monkeypatch, damage):
+def test_terminal_safety_fault_blocks_restart_and_requires_verified_offline_ack(service_factory, rig, monkeypatch, damage):
     registry, path, journal, output_id, sensor_id, start = rig
     service = start()
     output = registry.controls[output_id]
@@ -75,7 +74,7 @@ def test_terminal_safety_fault_blocks_restart_and_requires_verified_offline_ack(
     config = config_module.load(path)
     config.settings.control_enabled = False
     config_module.save(config, path)
-    offline = FanControlService(config_path=path, registry=registry)
+    offline = service_factory(config_path=path, registry=registry)
     assert offline.acknowledge_safety_offline(output_id)["ok"] == (damage not in ("missing", "replacement"))
     assert not writes
 
@@ -99,7 +98,7 @@ def test_failed_intent_persistence_prevents_emergency_hardware_writes(rig, monke
     assert not registry.controls[output_id].acquired
 
 
-def test_crash_during_emergency_retains_recovery_until_automatic_mode_verified(rig, monkeypatch):
+def test_crash_during_emergency_retains_recovery_until_automatic_mode_verified(service_factory, rig, monkeypatch):
     registry, path, journal, output_id, sensor_id, start = rig
     service = start()
     registry.temps[sensor_id].path.write_text("95000")
@@ -117,7 +116,7 @@ def test_crash_during_emergency_retains_recovery_until_automatic_mode_verified(r
     config = config_module.load(path)
     config.settings.control_enabled = False
     config_module.save(config, path)
-    offline = FanControlService(config_path=path, registry=registry)
+    offline = service_factory(config_path=path, registry=registry)
     assert not offline.acknowledge_safety_offline(output_id)["ok"]
     old.enable_path.write_text("2")  # Simulated independent firmware handback.
     assert offline.acknowledge_safety_offline(output_id)["ok"]
@@ -125,7 +124,7 @@ def test_crash_during_emergency_retains_recovery_until_automatic_mode_verified(r
     assert not writes
 
 
-def test_read_only_audit_reports_possible_bypass_and_preserves_journal(rig, monkeypatch):
+def test_read_only_audit_reports_possible_bypass_and_preserves_journal(service_factory, rig, monkeypatch):
     registry, path, journal, output_id, _, _ = rig
     config = config_module.load(path)
     config.controls[0].max_percent = 45
@@ -135,7 +134,7 @@ def test_read_only_audit_reports_possible_bypass_and_preserves_journal(rig, monk
     journal.write_text("not readable by recovery")
     writes = []
     monkeypatch.setattr(hwmon, "_write_int", lambda *args: writes.append(args) or True)
-    service = FanControlService(config_path=path, registry=registry)
+    service = service_factory(config_path=path, registry=registry)
     result = service.audit_safety_configuration()
     assert result["ok"]
     row, = result["controls"]
@@ -190,13 +189,15 @@ def test_cancelled_calibration_worker_never_writes_after_emergency_takes_ownersh
         service._calibration_thread.join(2)
     assert not service._calibration_thread.is_alive()
     assert service.calibration["control"]["state"] == "failed"
+    assert service.calibration["control"]["outcome"] == "cancelled"
+    assert service.calibration["control"]["handback"] == "verified"
     assert [value for attr, value in writes if attr == output.path] == [255]
     assert writes[len(before):] == [(output.enable_path, 2)]
     assert service.tick()["controls"]["control"]["commanded_percent"] == 100
     assert writes[-2:] == [(output.enable_path, 1), (output.path, 255)]
 
 
-def test_nvidia_safety_fault_uses_uuid_registration_and_read_only_ack(rig, monkeypatch):
+def test_nvidia_safety_fault_uses_uuid_registration_and_read_only_ack(service_factory, rig, monkeypatch):
     from unittest.mock import Mock
 
     from fancontrol.hw.base import DeviceInfo
@@ -245,7 +246,7 @@ def test_nvidia_safety_fault_uses_uuid_registration_and_read_only_ack(rig, monke
     restarted._journal_lock.close()
     config.settings.control_enabled = False
     config_module.save(config, path)
-    offline = FanControlService(config_path=path, registry=registry)
+    offline = service_factory(config_path=path, registry=registry)
     assert offline.audit_safety_configuration()["controls"][0]["backend_reported_limits"] == (25, 80)
     assert offline.acknowledge_safety_offline(output_id)["ok"]
     assert not journal.exists()
@@ -295,3 +296,148 @@ def test_completed_safety_transition_retires_only_live_intent(rig):
     assert set(records) == {output_id}
     assert service.shutdown()["ok"]
     assert not journal.exists()
+
+
+@pytest.mark.parametrize("trigger", ["critical", "failsafe"])
+@pytest.mark.parametrize("edit", [
+    "threshold", "limits", "curve", "replace-sensor", "remove-sensor",
+    "remove-control", "replace-control", "replace-output", "invalid",
+])
+def test_reload_preserves_active_emergency_bindings(rig, monkeypatch, trigger, edit):
+    registry, path, journal, output_id, sensor_id, start = rig
+    service = start()
+    sensor = registry.temps[sensor_id]
+    sensor.path.write_text("95000" if trigger == "critical" else "-273000")
+    assert service.tick()["controls"]["control"]["safety"]["state"] == trigger
+    before_config = service.get_config()
+    before_journal = journal.read_bytes()
+    output = registry.controls[output_id]
+
+    pending = config_module.load(path)
+    control = pending.controls[0]
+    other_sensor = next(key for key in registry.temps if key != sensor_id)
+    if edit == "threshold":
+        pending.settings.critical_temperature = 0
+    elif edit == "limits":
+        control.safety_max_percent = 70
+    elif edit == "curve":
+        pending.curves[0].points[1].percent = 30
+    elif edit == "replace-sensor":
+        pending.curves[0].sensor_id = other_sensor
+    elif edit == "remove-sensor":
+        control.curve_id = ""
+        pending.curves.clear()
+    elif edit == "remove-control":
+        pending.controls.clear()
+    elif edit == "replace-control":
+        control.id = "replacement"
+    elif edit == "replace-output":
+        control.output_id = next(key for key in registry.controls if key != output_id)
+    else:
+        pending.settings.emergency_hysteresis = -1
+    config_module.save(pending, path)
+
+    writes = []
+    write = hwmon._write_int
+
+    def capture(attr, raw):
+        writes.append((attr, raw))
+        return write(attr, raw)
+
+    monkeypatch.setattr(hwmon, "_write_int", capture)
+    result = service.reload_config()
+    assert not result["ok"]
+    expected_error = "not valid" if edit == "invalid" else "emergency cooling"
+    assert expected_error in result["error"]
+    assert service.get_config() == before_config
+    assert journal.read_bytes() == before_journal
+    assert not writes
+    entry = service.tick()["controls"]["control"]
+    assert entry["safety"]["state"] == trigger
+    assert output.enable_path.read_text().strip() == "1"
+
+
+def test_set_config_cannot_bypass_emergency_reload_guard(rig):
+    registry, _, journal, _, sensor_id, start = rig
+    service = start()
+    registry.temps[sensor_id].path.write_text("95000")
+    service.tick()
+    original = service.get_config()
+    recovery = journal.read_bytes()
+    changed = service.get_config()
+    changed["settings"]["critical_temperature"] = 110
+    assert not service.set_config(changed, save=False)["ok"]
+    assert service.get_config() == original
+    assert journal.read_bytes() == recovery
+    assert service.tick()["controls"]["control"]["safety"]["state"] == "critical"
+
+
+@pytest.mark.parametrize("trigger", ["critical", "failsafe"])
+def test_same_config_reload_restarts_emergency_recovery_dwell(rig, trigger):
+    registry, path, _, _, sensor_id, start = rig
+    config = config_module.load(path)
+    config.settings.emergency_recovery_seconds = 3
+    config.settings.update_interval = 1
+    config_module.save(config, path)
+    service = start()
+    now = 0.0
+    service._watchdogs.clock = lambda: now
+    service._watchdogs.boot_clock = lambda: now
+    sensor = registry.temps[sensor_id]
+
+    def safety():
+        return service.tick()["controls"]["control"]["safety"]["state"]
+
+    sensor.path.write_text("95000" if trigger == "critical" else "-273000")
+    assert safety() == trigger
+    sensor.path.write_text("40000")
+    for now in (1, 2, 3):
+        assert safety() == trigger
+
+    assert service.reload_config()["ok"]
+    for now in (4, 5, 6):
+        assert safety() == trigger
+    now = 7
+    assert safety() in ("normal", "recovery")
+    for now in range(8, 30):
+        if safety() == "normal":
+            break
+    else:
+        pytest.fail("emergency step-down did not complete")
+    edited = config_module.load(path)
+    edited.settings.critical_temperature = 85
+    config_module.save(edited, path)
+    assert service.reload_config()["ok"]
+    sensor.path.write_text("87000")
+    now += 1
+    assert safety() == "critical"
+
+
+def test_reload_does_not_clear_fault_after_incomplete_emergency_handback(rig, monkeypatch):
+    registry, _, journal, output_id, sensor_id, start = rig
+    service = start()
+    output = registry.controls[output_id]
+    sensor = registry.temps[sensor_id]
+    sensor.path.write_text("95000")
+    assert service.tick()["controls"]["control"]["safety"]["state"] == "critical"
+    write = hwmon._write_int
+    monkeypatch.setattr(hwmon, "_write_int", lambda path, value: (
+        False if path in (output.path, output.enable_path) else write(path, value)
+    ))
+    for _ in range(3):
+        # Invalidate deduplication to inject successive failed safety submissions.
+        output.invalidate_command_cache()
+        service.tick()
+    before_journal = journal.read_bytes()
+    assert service.get_status()["ownership_errors"][output_id]
+    assert json.loads(before_journal)["safety:" + output_id]["phase"] == "fault"
+    assert service.reload_config()["ok"]
+    assert journal.read_bytes() == before_journal
+    assert service.get_status()["ownership_errors"][output_id]
+    assert service.tick()["controls"]["control"]["safety_fault"]
+    assert not service.set_control_enabled(False)["ok"]
+    assert output.enable_path.read_text().strip() == "1"
+    monkeypatch.setattr(hwmon, "_write_int", write)
+    assert service.set_control_enabled(False)["ok"]
+    assert output.enable_path.read_text().strip() == "2"
+    assert "safety:" + output_id in json.loads(journal.read_text())

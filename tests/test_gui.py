@@ -76,8 +76,8 @@ class ServiceProxy(BaseProxy):
 
 
 @pytest.fixture
-def window(qapp, registry, tmp_path):
-    service = FanControlService(config_path=tmp_path / "config.json", registry=registry)
+def window(service_factory, qapp, registry, tmp_path):
+    service = service_factory(config_path=tmp_path / "config.json", registry=registry)
     service.start()
     service.tick()
     proxy = ServiceProxy(service)

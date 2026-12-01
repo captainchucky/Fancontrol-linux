@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.101" timestamp="2026-11-29T22:18:19.844858+00:00" hostname="Jupiter"><testcase classname="FanControl-FINAL-B-Review.test_fault_probes" name="test_master_disable_waits_for_calibration_handback" time="0.005" /></testsuite></testsuites>

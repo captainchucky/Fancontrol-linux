@@ -1,0 +1,365 @@
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 9 items
+
+../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_reload_cannot_clear_critical_demand_without_cooldown FAILED [ 11%]
+../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_replacement_between_identity_check_and_mode_write[acquire] FAILED [ 22%]
+../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_replacement_between_identity_check_and_mode_write[restore] FAILED [ 33%]
+../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_late_renewal_does_not_submit_after_old_deadline FAILED [ 44%]
+../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_renewal_with_unverified_zero_rpm_before_settling FAILED [ 55%]
+../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_master_disable_waits_for_calibration_handback FAILED [ 66%]
+../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_zero_lease_restart_restores_jupiter_like_output FAILED [ 77%]
+../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation FAILED [ 88%]
+../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_ordinary_nvidia_restore_validates_current_uuid FAILED [100%]
+
+=================================== FAILURES ===================================
+__________ test_reload_cannot_clear_critical_demand_without_cooldown ___________
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7fc5a2ab5e80>, PosixPath('/tmp/pytest-of-stuart/pytest-59/test_r...r_criti0:pwm1', 'hwmon:nct6798-test_reload_cannot_clear_criti0:temp1', <function rig.<locals>.start at 0x7fc5a2902da0>)
+
+    def test_reload_cannot_clear_critical_demand_without_cooldown(rig):
+        registry, path, journal, output_id, sensor_id, start = rig
+        service = start()
+        registry.temps[sensor_id].path.write_text("95000")
+        assert service.tick()["controls"]["control"]["safety"]["state"] == "critical"
+        assert "safety:" + output_id in json.loads(journal.read_text())
+        edited = config_module.load(path)
+        edited.settings.critical_temperature = 0
+        config_module.save(edited, path)
+        reloaded = service.reload_config()
+        result = service.tick()["controls"]["control"]
+>       assert not reloaded["ok"] or result["safety"]["state"] == "critical", result
+E       AssertionError: {'id': 'control', 'name': 'fan', 'output_id': 'hwmon:nct6798-test_reload_cannot_clear_criti0:pwm1', 'enabled': True, 'managed': True, 'available': True, 'rpm': None, 'stalled': False, 'error': '', 'kicking': False, 'paused': False, 'with_firmware': False, 'shaped_percent': 100.0, 'commanded_percent': 100.0, 'health': {'state': 'settled', 'faulted': False, 'reason': '', 'healthy': True, 'commanded_percent': 100.0, 'commanded_at_monotonic': 41732.313241028, 'sampled_at_monotonic': 41732.313241698, 'feedback_at_monotonic': 41732.313241698, 'progress_at_monotonic': None, 'deadline_monotonic': None, 'feedback_age_seconds': 9.53700000536628e-05, 'feedback_percent': 100.0, 'transition_seconds': 0, 'mismatch_percent': 0.0, 'retries': 0, 'retry_limit': 2, 'retry_at_monotonic': None, 'ownership': 'manual'}, 'safety': {'state': 'normal', 'triggers': [], 'accepted': False, 'target_percent': None, 'restrictions': {}, 'failed_submissions': 0}, 'hardware_percent': 100.0, 'command_accepted': True, 'requested_percent': 100.0, 'applied_percent': 100.0, 'temperature_valid_until_monotonic': 41735.313083968}
+E       assert (not True or 'normal' == 'critical'
+E         
+E         - critical
+E         + normal)
+
+/home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:27: AssertionError
+_______ test_replacement_between_identity_check_and_mode_write[acquire] ________
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7fc5a2ab3ed0>, PosixPath('/tmp/pytest-of-stuart/pytest-59/test_r...n_ident0:pwm1', 'hwmon:nct6798-test_replacement_between_ident0:temp1', <function rig.<locals>.start at 0x7fc5a291ee50>)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fc5a28d4770>
+operation = 'acquire'
+
+    @pytest.mark.parametrize("operation", ["acquire", "restore"])
+    def test_replacement_between_identity_check_and_mode_write(rig, monkeypatch, operation):
+        registry, _, journal, output_id, _, start = rig
+        service = start()
+        output = registry.controls[output_id]
+        if operation == "restore":
+            service.tick()
+            assert output.enable_path.read_text().strip() == "1"
+        original_write = hwmon._write_int
+        mutation = 1 if operation == "acquire" else 2
+        replacement = False
+    
+        def replace_then_write(path, value):
+            nonlocal replacement
+            if not replacement and path == output.enable_path and value == mutation:
+                replacement = True
+                path.rename(path.with_suffix(".former"))
+                path.write_text("0")
+            return original_write(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", replace_then_write)
+        if operation == "acquire":
+            service.tick()
+        else:
+            service.set_control_enabled(False)
+        assert replacement
+>       assert output.enable_path.read_text().strip() == "0", (
+            f"replacement mode was mutated during {operation}: {output.enable_path.read_text()!r}; "
+            f"journal exists={journal.exists()}"
+        )
+E       AssertionError: replacement mode was mutated during acquire: '1\n'; journal exists=True
+E       assert '1' == '0'
+E         
+E         - 0
+E         + 1
+
+/home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:56: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  fancontrol.core.engine:engine.py:504 cannot drive hwmon:nct6798-test_replacement_between_ident0:pwm1: hwmon:nct6798-test_replacement_between_ident0:pwm1 no longer identifies the acquired output
+_______ test_replacement_between_identity_check_and_mode_write[restore] ________
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7fc5a28c9950>, PosixPath('/tmp/pytest-of-stuart/pytest-59/test_r...n_ident1:pwm1', 'hwmon:nct6798-test_replacement_between_ident1:temp1', <function rig.<locals>.start at 0x7fc5a29009e0>)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fc5a29afbf0>
+operation = 'restore'
+
+    @pytest.mark.parametrize("operation", ["acquire", "restore"])
+    def test_replacement_between_identity_check_and_mode_write(rig, monkeypatch, operation):
+        registry, _, journal, output_id, _, start = rig
+        service = start()
+        output = registry.controls[output_id]
+        if operation == "restore":
+            service.tick()
+            assert output.enable_path.read_text().strip() == "1"
+        original_write = hwmon._write_int
+        mutation = 1 if operation == "acquire" else 2
+        replacement = False
+    
+        def replace_then_write(path, value):
+            nonlocal replacement
+            if not replacement and path == output.enable_path and value == mutation:
+                replacement = True
+                path.rename(path.with_suffix(".former"))
+                path.write_text("0")
+            return original_write(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", replace_then_write)
+        if operation == "acquire":
+            service.tick()
+        else:
+            service.set_control_enabled(False)
+        assert replacement
+>       assert output.enable_path.read_text().strip() == "0", (
+            f"replacement mode was mutated during {operation}: {output.enable_path.read_text()!r}; "
+            f"journal exists={journal.exists()}"
+        )
+E       AssertionError: replacement mode was mutated during restore: '2\n'; journal exists=False
+E       assert '2' == '0'
+E         
+E         - 0
+E         + 2
+
+/home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:56: AssertionError
+_____________ test_late_renewal_does_not_submit_after_old_deadline _____________
+
+machine = (<tests.test_watchdog.FakeWatchdogs object at 0x7fc5a2ab7380>, <function machine.<locals>.start at 0x7fc5a2900b40>, PosixPath('/tmp/pytest-of-stuart/pytest-59/test_late_renewal_does_not_sub0/acquired.json'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fc5a28d2e00>
+
+    def test_late_renewal_does_not_submit_after_old_deadline(machine, monkeypatch):
+        fake, start, journal = machine
+        service = start()
+        output, _ = enable(service)
+        service.tick()
+        path = output.watchdog.path
+        before = fake.writes(path)
+        fake.advance(6)
+    
+        # A sysfs call can return its earlier observation after the process is
+        # descheduled. Expire the fake kernel lease before it returns.
+        real_read = output.watchdog.read
+    
+        def slow_expected_value_read():
+            value = real_read()
+            fake.advance(7)
+            return value
+    
+        real_write = output.watchdog.write
+    
+        def slow_write(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(output.watchdog, "read", slow_expected_value_read)
+                return real_write(*args, **kwargs)
+    
+        monkeypatch.setattr(output.watchdog, "write", slow_write)
+        result = service.tick()
+        assert result["watchdogs"][service._watchdogs.key(output)]["fault"]
+        assert journal.exists()
+>       assert fake.writes(path) == before
+E       assert [12, 12] == [12]
+E         
+E         Left contains one more item: 12
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E           [
+E               12,
+E         +     12,
+E           ]
+
+/home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:91: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    fancontrol.daemon.watchdog:watchdog.py:72 watchdog:nct6687-test_late_renewal_does_not_sub0: lease health or renewal failure: renewal returned after the previous deadline; protected outputs require explicit recovery
+____________ test_renewal_with_unverified_zero_rpm_before_settling _____________
+
+machine = (<tests.test_watchdog.FakeWatchdogs object at 0x7fc5a2ab3d90>, <function machine.<locals>.start at 0x7fc5a2900880>, PosixPath('/tmp/pytest-of-stuart/pytest-59/test_renewal_with_unverified_z0/acquired.json'))
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fc5a28f2650>
+
+    def test_renewal_with_unverified_zero_rpm_before_settling(machine, monkeypatch):
+        fake, start, _ = machine
+        service = start()
+        output, other = enable(service)
+        service.tick()
+        fake.advance(6)
+        control = next(c for c in service.config.controls if c.output_id == output.id)
+        fan = service.registry.fans[control.fan_sensor_id]
+        monkeypatch.setattr(fan, "read", lambda: 0)
+        control.manual_percent = 70
+        original = hwmon._write_int
+    
+        def no_pwm_convergence(path, value):
+            return True if path == output.path else original(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", no_pwm_convergence)
+        result = service.tick()["controls"][control.id]
+        assert result["rpm"] == 0 and result["health"]["state"] != "settled", result
+>       assert fake.writes(output.watchdog.path) == [12]
+E       assert [12, 12] == [12]
+E         
+E         Left contains one more item: 12
+E         
+E         Full diff: (-: missing in left side, +: extra in left side)
+E           [
+E               12,
+E         +     12,
+E           ]
+
+/home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:112: AssertionError
+______________ test_master_disable_waits_for_calibration_handback ______________
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7fc5a29af650>, PosixPath('/tmp/pytest-of-stuart/pytest-59/test_m...ts_for_0:pwm1', 'hwmon:nct6798-test_master_disable_waits_for_0:temp1', <function rig.<locals>.start at 0x7fc5a2490eb0>)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fc5a28f0f50>
+
+    def test_master_disable_waits_for_calibration_handback(rig, monkeypatch):
+        registry, path, _, output_id, _, start = rig
+        config = config_module.load(path)
+        config.controls[0].fan_sensor_id = next(iter(registry.fans))
+        config_module.save(config, path)
+        service = start()
+        output = registry.controls[output_id]
+        reading, unblock = threading.Event(), threading.Event()
+    
+        def buffered_read(_fan):
+            reading.set()
+            assert unblock.wait(3)
+            return 1000
+    
+        monkeypatch.setattr(service, "_settled_rpm", buffered_read)
+        assert service.calibrate("control")["ok"]
+        try:
+            assert reading.wait(2)
+            disabled = service.set_control_enabled(False)
+>           assert not disabled["ok"] or output.enable_path.read_text().strip() == "2", disabled
+E           AssertionError: {'ok': True, 'control_enabled': False}
+E           assert (not True or '1' == '2'
+E             
+E             - 2
+E             + 1)
+
+/home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:134: AssertionError
+_____________ test_zero_lease_restart_restores_jupiter_like_output _____________
+
+machine = (<tests.test_watchdog.FakeWatchdogs object at 0x7fc5a2ab2e90>, <function machine.<locals>.start at 0x7fc5a2491e80>, PosixPath('/tmp/pytest-of-stuart/pytest-59/test_zero_lease_restart_restor0/acquired.json'))
+
+    def test_zero_lease_restart_restores_jupiter_like_output(machine):
+        fake, start, journal = machine
+        service = start()
+        service.config.settings.watchdog_seconds = 0
+        first, _ = enable(service)
+        service.tick()
+        key = service._watchdogs.key(first)
+        records = json.loads(journal.read_text())
+        assert records[key]["seconds"] == 0
+        assert first.enable_path.read_text().strip() == "1"
+        # Model process death: release only the userspace lock, leave fake hwmon
+        # and the journal untouched. The private-bus lifecycle separately uses SIGKILL.
+        service._journal_lock.close()
+        restarted = start()
+        restarted.config.settings.watchdog_seconds = 0
+>       assert first.enable_path.read_text().strip() == "2", restarted.get_status()
+E       AssertionError: {'timestamp': 0.0, 'control_enabled': True, 'critical': False, 'temperatures': {}, 'fans': {}, 'curve_values': {}, 'curve_errors': {}, 'controls': {}, 'messages': [], 'calibration': {}, 'ownership_errors': {}, 'watchdogs': {'watchdog:nct6687-test_zero_lease_restart_restor0': {'configured_seconds': 0, 'owned': False, 'fault': 'unresolved watchdog session from an earlier daemon or scan', 'degraded': '', 'decision': 'fault latched', 'external_or_unknown': False, 'outputs': ['hwmon:nct6687-test_zero_lease_restart_restor0:pwm1', 'hwmon:nct6687-test_zero_lease_restart_restor0:pwm2']}, 'watchdog:nct6686-test_zero_lease_restart_restor0': {'configured_seconds': 0, 'owned': False, 'fault': '', 'degraded': '', 'decision': 'idle', 'external_or_unknown': False, 'outputs': ['hwmon:nct6686-test_zero_lease_restart_restor0:pwm1', 'hwmon:nct6686-test_zero_lease_restart_restor0:pwm2']}}, 'safety_records': {}, 'settling_warnings': {}}
+E       assert '1' == '2'
+E         
+E         - 2
+E         + 1
+
+/home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:156: AssertionError
+------------------------------ Captured log call -------------------------------
+ERROR    fancontrol.daemon.watchdog:watchdog.py:72 watchdog:nct6687-test_zero_lease_restart_restor0: unresolved watchdog session from an earlier daemon or scan; protected outputs require explicit recovery
+__ test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation ___
+
+rig = (<fancontrol.hw.registry.HardwareRegistry object at 0x7fc5a243db50>, PosixPath('/tmp/pytest-of-stuart/pytest-59/test_m...ecks_fi0:pwm1', 'hwmon:nct6798-test_master_enable_rechecks_fi0:temp1', <function rig.<locals>.start at 0x7fc5a2460670>)
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fc5a28dad50>
+
+    def test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation(rig, monkeypatch):
+        registry, _, _, output_id, _, start = rig
+        service = start()
+        output = registry.controls[output_id]
+        control = service.config.controls[0]
+        control.safety_min_percent, control.safety_max_percent = 40, 70
+        output.path.write_text("128")  # In-range firmware value at the earlier gate.
+        output.path.write_text("97")  # Autonomous change after the gate.
+        original = hwmon._write_int
+        manual_raw = []
+    
+        def record_mode_write(path, value):
+            if path == output.enable_path and value == 1:
+                manual_raw.append(int(output.path.read_text()))
+            return original(path, value)
+    
+        monkeypatch.setattr(hwmon, "_write_int", record_mode_write)
+        service.tick()
+>       assert not manual_raw or 102 <= manual_raw[0] <= 178, manual_raw
+E       AssertionError: [97]
+E       assert (not [97] or 102 <= 97)
+
+/home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:177: AssertionError
+_____________ test_ordinary_nvidia_restore_validates_current_uuid ______________
+
+gigabyte_registry = <fancontrol.hw.registry.HardwareRegistry object at 0x7fc5a243f250>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7fc5a28bf310>
+
+    def test_ordinary_nvidia_restore_validates_current_uuid(gigabyte_registry, monkeypatch):
+        registry = gigabyte_registry
+        output = next(o for o in registry.controls.values() if o.id.startswith("nvidia:"))
+        output.set_percent(60)
+        writes = []
+>       monkeypatch.setattr(output.nvml, "device_uuid", lambda handle: "GPU-replacement")
+                            ^^^^^^^^^^^
+E       AttributeError: 'FakePwm' object has no attribute 'nvml'
+
+/home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py:185: AttributeError
+- generated xml file: /home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/logs/fault-probes.xml -
+=========================== short test summary info ============================
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_reload_cannot_clear_critical_demand_without_cooldown - AssertionError: {'id': 'control', 'name': 'fan', 'output_id': 'hwmon:nct6798-test_reload_cannot_clear_criti0:pwm1', 'enabled': True, 'managed': True, 'available': True, 'rpm': None, 'stalled': False, 'error': '', 'kicking': False, 'paused': False, 'with_firmware': False, 'shaped_percent': 100.0, 'commanded_percent': 100.0, 'health': {'state': 'settled', 'faulted': False, 'reason': '', 'healthy': True, 'commanded_percent': 100.0, 'commanded_at_monotonic': 41732.313241028, 'sampled_at_monotonic': 41732.313241698, 'feedback_at_monotonic': 41732.313241698, 'progress_at_monotonic': None, 'deadline_monotonic': None, 'feedback_age_seconds': 9.53700000536628e-05, 'feedback_percent': 100.0, 'transition_seconds': 0, 'mismatch_percent': 0.0, 'retries': 0, 'retry_limit': 2, 'retry_at_monotonic': None, 'ownership': 'manual'}, 'safety': {'state': 'normal', 'triggers': [], 'accepted': False, 'target_percent': None, 'restrictions': {}, 'failed_submissions': 0}, 'hardware_percent': 100.0, 'command_accepted': True, 'requested_percent': 100.0, 'applied_percent': 100.0, 'temperature_valid_until_monotonic': 41735.313083968}
+assert (not True or 'normal' == 'critical'
+  
+  - critical
+  + normal)
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_replacement_between_identity_check_and_mode_write[acquire] - AssertionError: replacement mode was mutated during acquire: '1\n'; journal exists=True
+assert '1' == '0'
+  
+  - 0
+  + 1
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_replacement_between_identity_check_and_mode_write[restore] - AssertionError: replacement mode was mutated during restore: '2\n'; journal exists=False
+assert '2' == '0'
+  
+  - 0
+  + 2
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_late_renewal_does_not_submit_after_old_deadline - assert [12, 12] == [12]
+  
+  Left contains one more item: 12
+  
+  Full diff: (-: missing in left side, +: extra in left side)
+    [
+        12,
+  +     12,
+    ]
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_renewal_with_unverified_zero_rpm_before_settling - assert [12, 12] == [12]
+  
+  Left contains one more item: 12
+  
+  Full diff: (-: missing in left side, +: extra in left side)
+    [
+        12,
+  +     12,
+    ]
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_master_disable_waits_for_calibration_handback - AssertionError: {'ok': True, 'control_enabled': False}
+assert (not True or '1' == '2'
+  
+  - 2
+  + 1)
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_zero_lease_restart_restores_jupiter_like_output - AssertionError: {'timestamp': 0.0, 'control_enabled': True, 'critical': False, 'temperatures': {}, 'fans': {}, 'curve_values': {}, 'curve_errors': {}, 'controls': {}, 'messages': [], 'calibration': {}, 'ownership_errors': {}, 'watchdogs': {'watchdog:nct6687-test_zero_lease_restart_restor0': {'configured_seconds': 0, 'owned': False, 'fault': 'unresolved watchdog session from an earlier daemon or scan', 'degraded': '', 'decision': 'fault latched', 'external_or_unknown': False, 'outputs': ['hwmon:nct6687-test_zero_lease_restart_restor0:pwm1', 'hwmon:nct6687-test_zero_lease_restart_restor0:pwm2']}, 'watchdog:nct6686-test_zero_lease_restart_restor0': {'configured_seconds': 0, 'owned': False, 'fault': '', 'degraded': '', 'decision': 'idle', 'external_or_unknown': False, 'outputs': ['hwmon:nct6686-test_zero_lease_restart_restor0:pwm1', 'hwmon:nct6686-test_zero_lease_restart_restor0:pwm2']}}, 'safety_records': {}, 'settling_warnings': {}}
+assert '1' == '2'
+  
+  - 2
+  + 1
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_master_enable_rechecks_firmware_start_range_on_first_manual_mutation - AssertionError: [97]
+assert (not [97] or 102 <= 97)
+FAILED ../../../home/stuart/Fancontrol-linux/FanControl-Cumulative-Assurance-Review-v1.0/tests/test_fault_probes.py::test_ordinary_nvidia_restore_validates_current_uuid - AttributeError: 'FakePwm' object has no attribute 'nvml'
+============================== 9 failed in 0.20s ===============================

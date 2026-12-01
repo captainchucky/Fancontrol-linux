@@ -324,6 +324,7 @@ def test_safety_entry_and_reentry_submit_same_raw_target_once(registry, monkeypa
     config.settings.emergency_recovery_seconds = 2
     engine = ControlEngine(registry, config, clock=lambda: now)
     output = registry.controls[output_id]
+    output.path.write_text("127")  # Start within the explicit 50% ceiling.
     writes = []
     real_write = hwmon._write_int
 

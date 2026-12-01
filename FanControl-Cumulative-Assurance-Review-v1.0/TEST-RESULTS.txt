@@ -1,0 +1,18 @@
+Interim run results on the isolated reconstructed candidate
+
+Run                    Passed  Failed  Errors  Skipped
+headless                   554       0       0        1
+full                       602       0       0        0
+private-dbus                27       0       0        0
+repeat-1                   602       0       0        0
+repeat-2                   602       0       0        0
+shuffled (seed 72103)      602       0       0        0
+shared-journal              16       1      41        0
+fault-probes                 0       9       0        0
+
+Headless excludes tests/test_gui.py explicitly and simulates missing
+PySide6/shiboken6 imports. tests/test_updates.py skips on missing QtNetwork.
+The complete run includes both modules. The nine fault probes include eight
+assertion outcomes and one invalid NVIDIA test fixture. Shared-journal
+results are deliberately induced harness contamination, distinct from
+the nine fault probes. Logs include exact names, assertions and tracebacks.

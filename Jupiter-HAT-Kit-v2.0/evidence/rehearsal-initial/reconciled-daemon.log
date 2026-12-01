@@ -1,0 +1,16 @@
+INFO fancontrol.hw.registry: discovered 3 temperature sensors, 8 fan sensors, 8 controls
+INFO fancontrol.hw.hwmon: restored hwmon:nct6687-class:pwm4 to its saved settings
+WARNING fancontrol.daemon.service: hwmon:nct6687-class:pwm4 was still held by a previous run; restored its saved settings
+ERROR fancontrol.daemon.service: configuration requires reconciliation: previous control session or unaccepted configuration requires reconciliation
+INFO dasbus.connection: Connecting to the session bus.
+INFO dasbus.connection: Connecting to the session bus.
+INFO fancontrol.daemon.dbus_service: published org.fancontrol.Daemon on the session bus
+INFO fancontrol.daemon.service: control loop running every 1.0s
+INFO fancontrol.core.config: configuration written to /tmp/jupiter-hat-fake-1605p2e9/candidate-only/candidate.json
+INFO fancontrol.core.config: configuration written to /tmp/jupiter-hat-fake-1605p2e9/candidate-only/candidate.json
+INFO fancontrol.hw.hwmon: took manual control of hwmon:nct6687-class:pwm4 (was enable=2)
+INFO fancontrol.hw.hwmon: restored hwmon:nct6687-class:pwm4 to its saved settings
+WARNING fancontrol.daemon.service: could not persist the master switch: [Errno 21] Is a directory: '/tmp/jupiter-hat-fake-1605p2e9/candidate-only/candidate.json.tmp'
+INFO fancontrol.daemon.dbus_service: received SIGTERM, shutting down
+INFO fancontrol.daemon.dbus_service: stopped
+INFO fancontrol.daemon.service: daemon stopped, restored acquired outputs to their saved settings

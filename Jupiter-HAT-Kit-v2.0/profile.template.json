@@ -1,0 +1,49 @@
+{
+  "mapping_verified": false,
+  "bounds_verified": false,
+  "brute_force_verified": false,
+  "chip": null,
+  "pwm4_limits_percent": [
+    40,
+    70
+  ],
+  "approved_watchdog_seconds": 0,
+  "interval_seconds": 1,
+  "max_sample_age_seconds": 2,
+  "max_sample_gap_seconds": 3,
+  "temperatures": {
+    "cpu": {
+      "path": null,
+      "max_c": 75
+    },
+    "gpu": {
+      "source": "nvidia-smi",
+      "uuid": null,
+      "pci_bus_id": null,
+      "timeout_seconds": 1,
+      "max_c": 65
+    },
+    "vrm": {
+      "path": null,
+      "max_c": 60
+    },
+    "pch": {
+      "path": null,
+      "max_c": 60
+    }
+  },
+  "tachometers": {
+    "pump": {
+      "path": null,
+      "min_rpm": 2000
+    },
+    "cpu_fan": {
+      "path": null,
+      "min_rpm": 600
+    },
+    "pwm4_test_fan": {
+      "path": null,
+      "min_rpm": 800
+    }
+  }
+}

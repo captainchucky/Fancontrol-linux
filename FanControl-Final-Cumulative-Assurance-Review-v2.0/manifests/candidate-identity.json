@@ -1,0 +1,9 @@
+{
+  "upstream_commit": "d036f9d9f3c03be0283395024ada2ebc32087204",
+  "integration_head": "c8135a71b77a73a00b5465ca8ce65f1a785920d4",
+  "reviewed_candidate_tree": "67e9de4592fb46a1024759edb962949938328dbb",
+  "candidate_has_separate_commit": false,
+  "candidate_worktree": "tracked corrections applied and unstaged on enhancement/reliable-fan-control",
+  "patch_sha256": "8658eeab56c93b4b4d7c1289781278a29495b903629416b35bd645e466bb40ea",
+  "source_manifest_sha256": "40fed16a081610badd7a060f28fa4b2100d1b7894587f6691f54c29ac5e7d7ab"
+}

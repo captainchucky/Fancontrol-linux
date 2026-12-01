@@ -1,0 +1,12 @@
++ /tmp/fancontrol-wp1-venv/bin/python -m pytest -vv -ra --tb=long --junitxml=/home/stuart/Fancontrol-linux/FanControl-FINAL-C-Review/logs/final-b.xml /home/stuart/Fancontrol-linux/FanControl-FINAL-C-Review/probes/test_residual_assurance.py -k test_dual_zero_lease
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 7 items / 6 deselected / 1 selected
+
+FanControl-FINAL-C-Review/probes/test_residual_assurance.py::test_dual_zero_lease_fault_save_failure_must_not_permit_replay PASSED [100%]
+
+- generated xml file: /home/stuart/Fancontrol-linux/FanControl-FINAL-C-Review/logs/final-b.xml -
+======================= 1 passed, 6 deselected in 0.04s ========================

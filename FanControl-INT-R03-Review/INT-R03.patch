@@ -1,0 +1,533 @@
+--- a/fancontrol/hw/hwmon.py
++++ b/fancontrol/hw/hwmon.py
+@@ -19,6 +19,8 @@
+ import os
+ import re
+ import time
++from contextlib import contextmanager
++from contextvars import ContextVar
+ from dataclasses import dataclass, field
+ from pathlib import Path
+ from typing import Callable
+@@ -40,13 +42,68 @@
+ RESTORE_POLL = 0.05
+ 
+ 
++class HwmonIdentityError(OSError):
++    """The current attribute no longer belongs to the expected registration."""
++
++
++# Keep the path-based I/O entry points for ordinary observation and fault injection.
++# A control operation binds the expected identity only for its own attribute access.
++_expected_attribute: ContextVar[tuple[Path, list] | None] = ContextVar(
++    "hwmon_expected_attribute", default=None,
++)
++
++
++@contextmanager
++def _attribute_io(path: Path):
++    binding = _expected_attribute.get()
++    if binding is None or binding[0] != path:
++        yield path
++        return
++    expected = binding[1]
++    try:
++        fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
++    except OSError as exc:
++        raise HwmonIdentityError(f"cannot open registered hwmon attribute {path}") from exc
++    try:
++        info = os.fstat(fd)
++        if [info.st_dev, info.st_ino] != expected[1:]:
++            raise HwmonIdentityError(f"hwmon attribute identity changed: {path}")
++        _verify_attribute(path, expected)
++        # Reopen the pinned object, even if the discovery pathname changes.
++        # A write-mode open must never truncate a replacement before verification.
++        yield Path(f"/proc/self/fd/{fd}")
++        _verify_attribute(path, expected)
++    finally:
++        os.close(fd)
++
++
++def _verify_attribute(path: Path, expected: list) -> None:
++    try:
++        if _attribute_identity(path) == expected:
++            return
++    except OSError as exc:
++        raise HwmonIdentityError(f"cannot verify registered hwmon attribute {path}") from exc
++    raise HwmonIdentityError(f"hwmon attribute identity changed: {path}")
++
++
++def _registered_io(operation, path: Path, identity: list, *args):
++    token = _expected_attribute.set((path, identity))
++    try:
++        return operation(path, *args)
++    finally:
++        _expected_attribute.reset(token)
++
++
+ def hwmon_root() -> Path:
+     return Path(os.environ.get("FANCONTROL_HWMON_ROOT", DEFAULT_ROOT))
+ 
+ 
+ def _read_text(path: Path) -> str | None:
+     try:
+-        return path.read_text(errors="replace").strip()
++        with _attribute_io(path) as pinned:
++            return pinned.read_text(errors="replace").strip()
++    except HwmonIdentityError:
++        raise
+     except (OSError, ValueError):
+         return None
+ 
+@@ -63,8 +120,11 @@
+ 
+ def _write_int(path: Path, value: int) -> bool:
+     try:
+-        path.write_text(f"{value}\n")
++        with _attribute_io(path) as pinned:
++            pinned.write_text(f"{value}\n")
+         return True
++    except HwmonIdentityError:
++        raise
+     except OSError as exc:
+         log.warning("cannot write %s = %s: %s", path, value, exc)
+         return False
+@@ -140,9 +200,7 @@
+     identity: list
+ 
+     def read(self) -> int:
+-        if _attribute_identity(self.path) != self.identity:
+-            raise OSError("watchdog device identity changed")
+-        seconds = _read_int(self.path)
++        seconds = _registered_io(_read_int, self.path, self.identity)
+         if seconds is None or not 0 <= seconds <= 300:
+             raise OSError("invalid watchdog timeout readback")
+         return seconds
+@@ -150,7 +208,7 @@
+     def write(self, seconds: int, *, expected: int) -> None:
+         if self.read() != expected:
+             raise OSError("watchdog timeout changed before write")
+-        if not _write_int(self.path, seconds):
++        if not _registered_io(_write_int, self.path, self.identity, seconds):
+             raise OSError(f"cannot write watchdog timeout to {self.path}")
+ 
+ 
+@@ -162,7 +220,7 @@
+         return {"backend": "hwmon", "registration": self._identity()}
+ 
+     def verify_safety_firmware(self, saved: dict | None) -> None:
+-        mode = _read_int(self.enable_path) if self.enable_path is not None else None
++        mode = self._read_registered(self.enable_path) if self.enable_path is not None else None
+         if mode is None or mode < 2:
+             raise OSError("automatic hwmon mode could not be verified")
+         if saved is not None:
+@@ -191,6 +249,7 @@
+     _saved_value: int | None = None
+     _acquired: bool = False
+     _saved_identity: list | None = None
++    _registration: list = field(default_factory=list, init=False, repr=False)
+     clock: Callable[[], float] = field(default_factory=lambda: lambda: time.monotonic(), repr=False)
+     feedback_observations: int = field(default=0, init=False)
+     _command_valid: bool = field(default=False, init=False)
+@@ -209,12 +268,23 @@
+         return os.access(self.path, os.W_OK)
+ 
+     def read_percent(self) -> float | None:
+-        raw = _read_int(self.path)
++        try:
++            raw = self._read_registered(self.path)
++        except HwmonIdentityError:
++            return None
+         if raw is None:
+             return None
+         return raw / PWM_MAX_RAW * 100.0
+ 
+     def _identity(self) -> list:
++        try:
++            if self._current_identity() == self._registration:
++                return self._registration
++        except OSError as exc:
++            raise HwmonIdentityError(f"cannot verify the registration of {self.id}") from exc
++        raise HwmonIdentityError(f"{self.id} no longer identifies the registered output")
++
++    def _current_identity(self) -> list:
+         # Bind recovery to this registration, including the resolved path.
+         # A configuration ID alone can collide or refer to a replacement chip.
+         if self.enable_path is None and self.path.with_name(f"{self.path.name}_enable").exists():
+@@ -225,6 +295,25 @@
+             identity.extend(_attribute_identity(attribute))
+         return identity
+ 
++    def _attribute_access(self, operation, path: Path, *args):
++        registration = self._saved_identity if self._acquired else self._registration
++        index = 0 if path == self.path else 3
++        expected = registration[index:index + 3] if registration else []
++        if len(expected) != 3:
++            raise HwmonIdentityError(f"no registered identity for {path}")
++        try:
++            return _registered_io(operation, path, expected, *args)
++        except HwmonIdentityError:
++            if self._acquired:
++                self._lose_identity()
++            raise
++
++    def _read_registered(self, path: Path) -> int | None:
++        return self._attribute_access(_read_int, path)
++
++    def _write_registered(self, path: Path, value: int) -> bool:
++        return self._attribute_access(_write_int, path, value)
++
+     def saved_state(self) -> dict:
+         return {
+             "enable": self._saved_enable,
+@@ -262,7 +351,7 @@
+ 
+     def check_starting_pwm(self, bounds: tuple[float, float]) -> None:
+         if not self._acquired:
+-            self._verify_starting_pwm(_read_int(self.path), bounds)
++            self._verify_starting_pwm(self._read_registered(self.path), bounds)
+ 
+     def acquire(self, *, starting_bounds: tuple[float, float] | None = None) -> None:
+         if self._restore_pending:
+@@ -273,14 +362,14 @@
+         self._transition = SettlingTracker(self._transition.policy)
+         self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+         self._saved_identity = self._identity()
+-        self._saved_value = _read_int(self.path)
++        self._saved_value = self._read_registered(self.path)
+         if self._saved_value is not None and not 0 <= self._saved_value <= PWM_MAX_RAW:
+             self._saved_value = None
+         if starting_bounds is not None:
+             self._verify_starting_pwm(self._saved_value, starting_bounds)
+         self._saved_enable = None
+         if self.enable_path is not None:
+-            self._saved_enable = _read_int(self.enable_path)
++            self._saved_enable = self._read_registered(self.enable_path)
+             if self._saved_enable is None or self._saved_enable < 0:
+                 raise OSError(f"cannot read original mode from {self.enable_path}")
+         if self._saved_enable in (None, ENABLE_MANUAL) and self._saved_value is None:
+@@ -295,16 +384,17 @@
+         self._check_identity()
+         if starting_bounds is not None:
+             try:
+-                self._verify_starting_pwm(_read_int(self.path), starting_bounds)
++                self._verify_starting_pwm(self._read_registered(self.path), starting_bounds)
+             except StartingPwmError:
+                 # A bookkeeping record exists, but no output write was attempted.
+                 self._acquired = self._restore_pending = False
+                 self._after_restore()
+                 raise
+         if self.enable_path is not None and self._saved_enable != ENABLE_MANUAL:
+-            if (not _write_int(self.enable_path, ENABLE_MANUAL)
+-                    or _read_int(self.enable_path) != ENABLE_MANUAL):
++            if (not self._write_registered(self.enable_path, ENABLE_MANUAL)
++                    or self._read_registered(self.enable_path) != ENABLE_MANUAL):
+                 raise OSError(f"cannot verify manual mode on {self.enable_path}")
++        self._check_identity()
+         self._restore_pending = False
+         log.info("took manual control of %s (was enable=%s)", self.id, self._saved_enable)
+ 
+@@ -334,6 +424,7 @@
+         if self._saved_enable in (None, ENABLE_MANUAL):
+             wait = min(RESTORE_WAIT, max(0.0, deadline - time.monotonic()))
+             self._restore_value(self.path, self._saved_value, wait=wait)
++        self._check_identity()
+         self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+         self._after_restore()
+         self._transition = SettlingTracker(self._transition.policy)
+@@ -342,7 +433,7 @@
+ 
+     def _restore_value(self, path: Path, target: int | None, wait: float = 0.0) -> None:
+         sampled_at = self.clock()
+-        current = _read_int(path)
++        current = self._read_registered(path)
+         is_pwm = path == self.path
+         tracker = self._restoration
+         if is_pwm:
+@@ -359,7 +450,7 @@
+                 self._restoration = SettlingTracker(tracker.policy, exact=True)
+             elif corrective:
+                 tracker.record_retry()
+-            if not _write_int(path, target):
++            if not self._write_registered(path, target):
+                 raise OSError(f"cannot restore {path} to {target}")
+             if is_pwm:
+                 accepted_at = self.clock()
+@@ -370,7 +461,7 @@
+         deadline = time.monotonic() + wait
+         while True:
+             sampled_at = self.clock()
+-            current = _read_int(path)
++            current = self._read_registered(path)
+             if is_pwm:
+                 tracker.observe(current, sampled_at)
+             if current == target:
+@@ -428,7 +519,7 @@
+                 self._restore_pending = True
+                 raise
+         self._check_identity()
+-        if self.enable_path is not None and _read_int(self.enable_path) != ENABLE_MANUAL:
++        if self.enable_path is not None and self._read_registered(self.enable_path) != ENABLE_MANUAL:
+             self.invalidate_command_cache()
+             self._restore_pending = True
+             raise OSError(f"cannot verify continued manual mode on {self.enable_path}")
+@@ -439,6 +530,7 @@
+         if not safety_entry:
+             tracker.safety = safety
+         self._sample_transition(tracker)
++        self._check_identity()
+         now = self.clock()
+         same_target = raw == tracker.target
+         new_safety_episode = safety_entry and not same_target and tracker.status(now)["healthy"]
+@@ -459,7 +551,7 @@
+             return
+ 
+         self._command_valid = False
+-        if not _write_int(self.path, raw):
++        if not self._write_registered(self.path, raw):
+             raise OSError(f"cannot write {self.path}")
+         self._command_valid = True
+         self._safety_command = safety
+@@ -472,22 +564,23 @@
+         if corrective:
+             tracker.retry_accepted(accepted_at)
+         self._sample_transition(tracker)
++        self._check_identity()
+         if tracker.fault and tracker.fault != previous_fault:
+             log.warning("%s: %s", self.id, tracker.fault)
+ 
+     def _sample_transition(self, tracker: SettlingTracker) -> None:
+         # The driver may sample near the beginning of a slow read.
+         sampled_at = self.clock()
+-        tracker.observe(_read_int(self.path), sampled_at)
++        tracker.observe(self._read_registered(self.path), sampled_at)
+         if tracker.target is not None:
+             self.feedback_observations += 1
+ 
+     def in_firmware_mode(self) -> bool:
+-        return self.enable_path is not None and _read_int(self.enable_path) == 2
++        return self.enable_path is not None and self._read_registered(self.enable_path) == 2
+ 
+     def verify_manual_ownership(self) -> None:
+         self._check_identity()
+-        if self.enable_path is None or _read_int(self.enable_path) != ENABLE_MANUAL:
++        if self.enable_path is None or self._read_registered(self.enable_path) != ENABLE_MANUAL:
+             raise OSError(f"manual ownership of {self.id} was lost or is unreadable")
+ 
+     def watchdog_registration(self) -> list:
+@@ -506,20 +599,21 @@
+         self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+         self._restore_pending = self._acquired = False
+ 
++    def _lose_identity(self) -> None:
++        self.invalidate_command_cache()
++        self._transition = SettlingTracker(self._transition.policy)
++        self._restoration = SettlingTracker(self._restoration.policy, exact=True)
++        self._restore_pending = True
++
+     def _check_identity(self) -> None:
+         try:
+             if self._identity() == self._saved_identity:
+                 return
+-        except OSError:
+-            self.invalidate_command_cache()
+-            self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+-            self._restore_pending = True
++        except HwmonIdentityError:
++            self._lose_identity()
+             raise
+-        self.invalidate_command_cache()
+-        self._transition = SettlingTracker(self._transition.policy)
+-        self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+-        self._restore_pending = True
+-        raise OSError(f"{self.id} no longer identifies the acquired output")
++        self._lose_identity()
++        raise HwmonIdentityError(f"{self.id} no longer identifies the acquired output")
+ 
+ 
+ class HwmonBackend:
+@@ -540,6 +634,10 @@
+             return temps, fans, pwms
+ 
+         for chip_dir in sorted(self.root.iterdir(), key=lambda p: p.name):
++            try:
++                chip_registration = _attribute_identity(chip_dir)
++            except OSError:
++                continue
+             chip_name = _read_text(chip_dir / "name") or chip_dir.name
+             key = _device_key(chip_dir, chip_name)
+             device = DeviceInfo(
+@@ -551,7 +649,13 @@
+             )
+             temps.extend(self._temps(chip_dir, device))
+             fans.extend(self._fans(chip_dir, device))
+-            pwms.extend(self._pwms(chip_dir, device))
++            try:
++                outputs = self._pwms(chip_dir, device)
++                _verify_attribute(chip_dir, chip_registration)
++            except OSError as exc:
++                log.warning("cannot register PWM outputs from %s: %s", chip_dir, exc)
++            else:
++                pwms.extend(outputs)
+ 
+         return temps, fans, pwms
+ 
+@@ -597,17 +701,21 @@
+             channel = path.name
+             enable_path = chip_dir / f"{channel}_enable"
+             name = _label(chip_dir, channel, f"{device.label} {channel}")
+-            result.append(
+-                HwmonPwmOutput(
+-                    id=f"hwmon:{device.key}:{channel}",
+-                    name=name,
+-                    device=device,
+-                    path=path,
+-                    enable_path=enable_path if enable_path.exists() else None,
+-                    watchdog=watchdog,
+-                    can_stop=True,
+-                )
++            output = HwmonPwmOutput(
++                id=f"hwmon:{device.key}:{channel}",
++                name=name,
++                device=device,
++                path=path,
++                enable_path=enable_path if enable_path.exists() else None,
++                watchdog=watchdog,
++                can_stop=True,
+             )
++            try:
++                output._registration = output._current_identity()
++            except OSError as exc:
++                log.warning("cannot register %s: %s", output.id, exc)
++                continue
++            result.append(output)
+         return result
+ 
+     def close(self) -> None:
+--- a/tests/test_hwmon.py
++++ b/tests/test_hwmon.py
+@@ -112,7 +112,8 @@
+         output.enable_path.write_text("1")
+     else:
+         output.enable_path.unlink()
+-        output.enable_path = None
++        registry.discover()
++        output = registry.controls[output.id]
+     output.path.write_text("73")
+     output.set_percent(60)
+     real_read = hwmon._read_int
+@@ -520,3 +521,41 @@
+     assert health["feedback_at_monotonic"] is None
+     assert health["reason"] == "waiting for PWM feedback"
+     assert not health["healthy"]
++
++
++def test_acquisition_refuses_attribute_replaced_since_discovery(registry):
++    output = next(iter(registry.controls.values()))
++    old = output.enable_path.with_suffix(".old")
++    output.enable_path.rename(old)
++    output.enable_path.write_text("2")
++
++    with pytest.raises(OSError, match="registered output"):
++        output.set_percent(70)
++
++    assert not output.acquired
++    assert old.read_text().strip() == "2"
++    assert output.enable_path.read_text() == "2"
++
++
++def test_command_write_remains_bound_after_descriptor_is_pinned(registry, monkeypatch):
++    from pathlib import Path
++
++    output = next(iter(registry.controls.values()))
++    output.set_percent(60)
++    old = output.path.with_suffix(".old")
++    write = Path.write_text
++
++    def replace_after_pin(path, data, *args, **kwargs):
++        if path.parent == Path("/proc/self/fd") and path.resolve() == output.path:
++            output.path.rename(old)
++            write(output.path, "42")
++        return write(path, data, *args, **kwargs)
++
++    monkeypatch.setattr(Path, "write_text", replace_after_pin)
++    with pytest.raises(OSError, match="identity changed"):
++        output.set_percent(70)
++
++    assert output.path.read_text() == "42"
++    assert old.read_text().strip() == "178"
++    assert output.restore_pending
++    assert not output.control_health()["healthy"]
+--- a/tests/test_service.py
++++ b/tests/test_service.py
+@@ -711,7 +711,8 @@
+     (output,) = _enable_outputs(service)
+     if original_mode is None:
+         output.enable_path.unlink()
+-        output.enable_path = None
++        assert service.rescan()["ok"]
++        (output,) = _enable_outputs(service)
+     else:
+         output.enable_path.write_text(str(original_mode))
+     original_save = state.save
+@@ -982,3 +983,32 @@
+     output.path.write_text("90")
+     output.release_before(hwmon.time.monotonic())
+     assert not service._state_path.exists()
++
++
++def test_restart_does_not_restore_replacement_inserted_after_validation(service, monkeypatch):
++    from fancontrol.hw import hwmon
++
++    (output,) = _enable_outputs(service)
++    output.set_percent(60)
++    journal = service._state_path
++    original = json.loads(journal.read_text())
++    service._journal_lock.close()
++    original_write = hwmon._write_int
++    previous_mode = output.enable_path.with_suffix(".old")
++
++    def replace_before_restore(path, value):
++        if path == output.enable_path and value == 2 and not previous_mode.exists():
++            path.rename(previous_mode)
++            path.write_text("0")
++        return original_write(path, value)
++
++    monkeypatch.setattr(hwmon, "_write_int", replace_before_restore)
++    restarted = FanControlService(config_path=service.config_path, registry=service.registry)
++    restarted.start()
++
++    assert output.enable_path.read_text() == "0"
++    assert previous_mode.read_text().strip() == "1"
++    assert json.loads(journal.read_text()) == original
++    assert "identity changed" in restarted.get_status()["ownership_errors"][output.id]
++    assert not restarted.shutdown()["ok"]
++    restarted._journal_lock.close()
+--- a/tests/test_watchdog.py
++++ b/tests/test_watchdog.py
+@@ -941,3 +941,25 @@
+     assert not first.acquired and not first.restore_pending
+     assert not result["ownership_errors"] and not result["safety_records"]
+     assert not journal.exists()
++
++
++def test_watchdog_write_refuses_replacement_after_timeout_read(machine, monkeypatch):
++    fake, start, _ = machine
++    service = start()
++    output, _ = enable(service)
++    watchdog = output.watchdog
++    old = watchdog.path.with_suffix(".old")
++    write = hwmon._write_int
++
++    def replace_before_watchdog_write(path, value):
++        if path == watchdog.path:
++            path.rename(old)
++            path.write_text("90")
++        return write(path, value)
++
++    monkeypatch.setattr(hwmon, "_write_int", replace_before_watchdog_write)
++    with pytest.raises(OSError, match="identity changed"):
++        watchdog.write(12, expected=0)
++    assert old.read_text() == "0"
++    assert watchdog.path.read_text() == "90"
++    assert service.shutdown()["ok"]

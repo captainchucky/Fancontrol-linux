@@ -140,6 +140,10 @@ class OutputSafety:
             self.dwell.reset()
 
 
+def quantized_bounds(low: float, high: float, steps: int) -> tuple[int, int]:
+    return math.ceil(low * steps / 100 - 1e-9), math.floor(high * steps / 100 + 1e-9)
+
+
 def limit_target(output, control: Control, demand: float, *, emergency: bool = True) -> tuple[float, dict]:
     lo, hi = output.safety_bounds()
     if not number(lo, 0, 100) or not number(hi, 0, 100) or lo > hi:
@@ -148,8 +152,8 @@ def limit_target(output, control: Control, demand: float, *, emergency: bool = T
     high = min(hi, control.safety_max_percent if control.safety_max_percent is not None else 100)
     # Cooling demands never command zero, even if normal control can stop.
     steps = output.safety_pwm_steps
-    floor_raw = max(int(emergency), math.ceil(low * steps / 100 - 1e-9))
-    ceiling_raw = math.floor(high * steps / 100 + 1e-9)
+    floor_raw, ceiling_raw = quantized_bounds(low, high, steps)
+    floor_raw = max(int(emergency), floor_raw)
     if floor_raw > ceiling_raw:
         raise OSError("explicit safety limits and backend PWM range do not overlap")
     target = min(ceiling_raw, max(floor_raw, round(demand * steps / 100))) * 100 / steps

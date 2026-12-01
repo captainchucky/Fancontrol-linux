@@ -1,0 +1,14 @@
+INT-R01 regression results
+Pinned baseline: c8135a71b77a73a00b5465ca8ce65f1a785920d4
+
+Selection                         Passed  Failed  Errors  Skipped  Deselected
+Original probe, baseline               0       1       0        0           8
+Original probe, patched                1       0       0        0           8
+Watchdog regression subset            57       0       0        0           0
+Full regression suite                615       0       0        0           0
+
+Baseline expected mode 2, actual mode 1. Patched actual mode 2.
+The full suite includes both ordinary and zero-lease private D-Bus
+SIGTERM and SIGKILL lifecycle coverage. The regression run used
+Python 3.15.2 and pytest 9.2.0 with Qt offscreen.
+See logs/ for complete execution logs and JUnit XML.

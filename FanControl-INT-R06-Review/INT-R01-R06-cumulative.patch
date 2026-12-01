@@ -1,0 +1,2058 @@
+diff --git a/fancontrol/core/engine.py b/fancontrol/core/engine.py
+index 9d49929..fb195b2 100644
+--- a/fancontrol/core/engine.py
++++ b/fancontrol/core/engine.py
+@@ -14,7 +14,7 @@ import time
+ from dataclasses import dataclass, field
+ from typing import Any, Callable
+ 
+-from ..hw.base import PwmOutput
++from ..hw.base import PwmOutput, StartingPwmError
+ from ..hw.registry import HardwareRegistry
+ from .curves import CurveEvaluator, EvalContext
+ from .models import Config, Control, clamp
+@@ -127,12 +127,25 @@ class ControlEngine:
+     # ------------------------------------------------------------------
+     # configuration
+ 
+-    def set_config(self, config: Config) -> dict[str, str]:
++    def protection_blocks_config(self, config: Config) -> bool:
++        """Keep the bindings and recovery policy that govern an active demand."""
++        return config != self.config and (
++            bool(self._critical_state.triggers)
++            or any(runtime.safety.reasons or runtime.safety.phase != "normal"
++                   for runtime in self.runtime.values())
++        )
++
++    def set_config(self, config: Config, *,
++                   verify_handback: Callable[[], dict[str, str]] | None = None) -> dict[str, str]:
+         """Swap the configuration in, releasing controls that are gone."""
+ 
+         old_outputs = {c.output_id for c in self.config.controls if c.enabled}
+         new_outputs = {c.output_id for c in config.controls if c.enabled}
+         errors = self.registry.release_all(old_outputs - new_outputs)
++        if verify_handback is not None:
++            errors.update(verify_handback())
++        if errors:
++            return errors
+ 
+         for output in self.registry.controls.values():
+             output.invalidate_command_cache()
+@@ -467,9 +480,15 @@ class ControlEngine:
+         rt.requested_percent = requested
+         previous_applied = rt.applied_percent
+         shaped = None
++        starting_bounds = None
++        if control.safety_min_percent is not None or control.safety_max_percent is not None:
++            starting_bounds = (control.safety_min_percent or 0,
++                               control.safety_max_percent if control.safety_max_percent is not None else 100)
+ 
+         try:
+             if safety_active:
++                if starting_bounds is not None:
++                    output.check_starting_pwm(starting_bounds)
+                 if self.prepare_safety is not None:
+                     self.prepare_safety(output)
+                 # Never reduce established cooling on entry or a change of
+@@ -482,7 +501,6 @@ class ControlEngine:
+                 entry["safety"].update(target_percent=shaped, restrictions=limits,
+                                        retained_duty_floor_percent=retained)
+                 rt.kick_until = 0.0
+-                output.set_safety_percent(shaped)
+             else:
+                 shaped = self._shape(control, output, rt, requested, dt, now)
+                 if recovering:
+@@ -491,9 +509,14 @@ class ControlEngine:
+                     if shaped < rt.applied_percent - step:
+                         shaped = rt.applied_percent - step
+                         rt.safety.phase = entry["safety"]["state"] = "recovery"
+-                if control.safety_min_percent is not None or control.safety_max_percent is not None:
++                if starting_bounds is not None:
+                     shaped, limits = limit_target(output, control, shaped, emergency=False)
+                     entry["safety"]["restrictions"] = limits
++            if starting_bounds is not None:
++                output.set_bounded_percent(shaped, starting_bounds, safety=safety_active)
++            elif safety_active:
++                output.set_safety_percent(shaped)
++            else:
+                 output.set_percent(shaped)
+             entry["command_accepted"] = True
+             rt.applied_percent = shaped
+@@ -502,7 +525,10 @@ class ControlEngine:
+         except OSError as exc:
+             rt.last_error = str(exc)
+             log.warning("cannot drive %s: %s", control.output_id, exc)
+-            if safety_active or recovering:
++            if isinstance(exc, StartingPwmError):
++                if safety_active and self.finish_safety is not None:
++                    self.finish_safety(output)
++            elif safety_active or recovering:
+                 rt.safety.failures += 1
+                 if recovering:
+                     rt.safety.phase = entry["safety"]["state"] = "recovery"
+diff --git a/fancontrol/core/safety.py b/fancontrol/core/safety.py
+index dbdf693..7017039 100644
+--- a/fancontrol/core/safety.py
++++ b/fancontrol/core/safety.py
+@@ -140,6 +140,10 @@ class OutputSafety:
+             self.dwell.reset()
+ 
+ 
++def quantized_bounds(low: float, high: float, steps: int) -> tuple[int, int]:
++    return math.ceil(low * steps / 100 - 1e-9), math.floor(high * steps / 100 + 1e-9)
++
++
+ def limit_target(output, control: Control, demand: float, *, emergency: bool = True) -> tuple[float, dict]:
+     lo, hi = output.safety_bounds()
+     if not number(lo, 0, 100) or not number(hi, 0, 100) or lo > hi:
+@@ -148,8 +152,8 @@ def limit_target(output, control: Control, demand: float, *, emergency: bool = T
+     high = min(hi, control.safety_max_percent if control.safety_max_percent is not None else 100)
+     # Cooling demands never command zero, even if normal control can stop.
+     steps = output.safety_pwm_steps
+-    floor_raw = max(int(emergency), math.ceil(low * steps / 100 - 1e-9))
+-    ceiling_raw = math.floor(high * steps / 100 + 1e-9)
++    floor_raw, ceiling_raw = quantized_bounds(low, high, steps)
++    floor_raw = max(int(emergency), floor_raw)
+     if floor_raw > ceiling_raw:
+         raise OSError("explicit safety limits and backend PWM range do not overlap")
+     target = min(ceiling_raw, max(floor_raw, round(demand * steps / 100))) * 100 / steps
+diff --git a/fancontrol/daemon/service.py b/fancontrol/daemon/service.py
+index f56d969..d66ca66 100644
+--- a/fancontrol/daemon/service.py
++++ b/fancontrol/daemon/service.py
+@@ -79,11 +79,12 @@ class FanControlService:
+         #: Outputs recorded as held, so the file is only rewritten on a change.
+         self._held: dict[str, Any] = {}
+         self._recovery_errors: dict[str, str] = {}
+-        self._watchdogs = Watchdogs(lambda: self._held, self._save_held)
++        self._watchdogs = Watchdogs(lambda: self._held, self._save_held, self._save_fault_backup)
+         self._state_path = state.state_path(
+             self.config_path.with_name(f"{self.config_path.name}.acquired.json")
+             if session or os.geteuid() != 0 else state.DEFAULT_PATH
+         )
++        self._fault_backup_path = self._state_path.with_name(f"{self._state_path.name}.zero-lease-faults")
+         self._lock = threading.RLock()
+         self._stop = threading.Event()
+         self._thread: threading.Thread | None = None
+@@ -103,7 +104,7 @@ class FanControlService:
+             self._journal_lock = state.lock(self._state_path)
+             try:
+                 self._boot_id = state.boot_id()
+-                self._held = state.load(self._state_path)
++                self._held = self._load_held()
+             except OSError:
+                 self._journal_lock.close()
+                 self._journal_lock = None
+@@ -139,16 +140,18 @@ class FanControlService:
+ 
+     def _recover_outputs(self) -> None:
+         """Restore journaled outputs against the current inventory."""
+-        self._watchdogs.bind(self.registry.controls.values())
++        self._watchdogs.bind(self.registry.controls.values(), recover_zero=True)
+         for output in self.registry.controls.values():
+             output.track_ownership(self._record_acquisition, self._record_restoration)
+         for output_id, saved in list(self._held.items()):
+             if (output_id.startswith((PREFIX, SAFETY_PREFIX)) or SAFETY_PREFIX + output_id in self._held
+-                    or self._watchdogs.blocked_output(output_id)
+-                    or isinstance(saved, dict) and isinstance(saved.get("watchdog"), str)
+-                    and saved["watchdog"] in self._held):
++                    or self._watchdogs.blocked_output(output_id)):
+                 continue
+             output = self.registry.controls.get(output_id)
++            watchdog_key = saved.get("watchdog") if isinstance(saved, dict) else None
++            if (isinstance(watchdog_key, str) and watchdog_key in self._held
++                    and not self._watchdogs.can_replay_zero(output, watchdog_key)):
++                continue
+             try:
+                 if output is None:
+                     raise OSError("output is missing")
+@@ -166,11 +169,28 @@ class FanControlService:
+             else:
+                 log.warning("%s was still held by a previous run; restored its saved settings",
+                             output_id)
++        self._watchdogs.finish_zero_recovery()
+ 
+     def _save_held(self, held: dict) -> None:
+         state.save(held, self._state_path)
+         self._held = held
+ 
++    def _load_held(self) -> dict:
++        held = state.load(self._state_path)
++        if not held:
++            return held
++        for key, backup in state.load(self._fault_backup_path).items():
++            if not isinstance(backup, dict) or not isinstance(backup.get("fault"), str):
++                raise OSError("invalid zero-lease fault backup")
++            marker = held.get(key)
++            if isinstance(marker, dict) and "fault" not in marker and marker == backup.get("marker"):
++                held[key] = {**marker, "fault": backup["fault"]}
++        return held
++
++    def _save_fault_backup(self, key: str, marker: dict, reason: str) -> None:
++        backups = state.load(self._fault_backup_path)
++        state.save({**backups, key: {"marker": marker, "fault": reason}}, self._fault_backup_path)
++
+     def _prepare_safety(self, output: PwmOutput) -> None:
+         if self._read_only:
+             raise OSError("dry run: hardware writes are disabled")
+@@ -252,13 +272,27 @@ class FanControlService:
+         state.save(held, self._state_path)
+         self._held = held
+         self._recovery_errors.pop(output.id, None)
++        for report in self.calibration.values():
++            if report.get("output_id") == output.id and report.get("handback") == "unresolved":
++                report["handback"] = "verified"
++                report.pop("handback_error", None)
+ 
+     def _calibrating(self) -> bool:
+         return self._calibration_thread is not None and self._calibration_thread.is_alive()
+ 
++    def _calibration_pending(self) -> dict[str, str]:
++        return {report["output_id"]: "calibration handback is pending"
++                for report in self.calibration.values() if report.get("handback") == "pending"}
++
+     def _status_details(self, status: dict[str, Any]) -> dict[str, Any]:
+         status["calibration"] = {k: dict(v) for k, v in self.calibration.items()}
+-        status["ownership_errors"] = dict(self._recovery_errors)
++        if self._cancel_calibration.is_set():
++            for report in status["calibration"].values():
++                if report.get("handback") == "pending":
++                    report["cancel_requested"] = True
++        status["ownership_errors"] = self._recovery_errors | (
++            self._calibration_pending() if self._cancel_calibration.is_set() else {}
++        )
+         status["watchdogs"] = self._watchdogs.status()
+         status["safety_records"] = {key: record for key, record in self._held.items()
+                                     if key.startswith(SAFETY_PREFIX)}
+@@ -322,17 +356,19 @@ class FanControlService:
+         try:
+             if self._closed:
+                 return self._shutdown_result
++            pending = self._calibration_pending()
+             retained = []
+-            output_ids = self.registry.controls.keys()
++            output_ids = self.registry.controls.keys() - pending.keys()
+             if self.engine is not None and not self.config.settings.restore_on_exit:
+                 retained = sorted(
+                     output.id for output in self.registry.controls.values()
+-                    if output.acquired and not output.restore_pending
++                    if output.id in output_ids and output.acquired and not output.restore_pending
+                     and not self._watchdogs.protected(output)
+                 )
+                 output_ids = output_ids - set(retained)
+             self._watchdogs.preflight()
+             errors = self.registry.release_all(output_ids, deadline=time.monotonic() + 6)
++            errors.update(pending)
+             errors.update(self._watchdogs.idle())
+             result = self._restoration_result(errors, retained=retained)
+             if result["ok"]:
+@@ -449,22 +485,33 @@ class FanControlService:
+             return fail("configuration is not valid", problems=problems)
+ 
+         with self._lock:
+-            if self._calibrating():
+-                return fail("a calibration is running")
+-            if (self._watchdogs.has_open_session()
+-                    and new_config.settings.watchdog_seconds != self.config.settings.watchdog_seconds):
+-                return fail("pause protected outputs before changing watchdog duration")
+-            self._watchdogs.preflight()
+-            self.config = new_config
+-            errors = self.engine.set_config(new_config) if self.engine is not None else {}
+-            errors.update(self._watchdogs.idle())
++            result = self._apply_config(new_config)
++            if not result["ok"]:
++                return result
+             if save:
+                 try:
+                     config_module.save(new_config, self.config_path)
+                 except OSError as exc:
+-                    return fail(f"configuration applied but not saved: {exc}", outputs=errors)
++                    return fail(f"configuration applied but not saved: {exc}")
++        return ok()
++
++    def _apply_config(self, config: Config) -> dict[str, Any]:
++        """Validate the live transition with the service lock held."""
++        if self._calibrating():
++            return fail("a calibration is running")
++        if self.engine is not None and self.engine.protection_blocks_config(config):
++            return fail("configuration change blocked until emergency cooling has recovered")
++        if (self._watchdogs.has_open_session()
++                and config.settings.watchdog_seconds != self.config.settings.watchdog_seconds):
++            return fail("pause protected outputs before changing watchdog duration")
++        self._watchdogs.preflight()
++        if self.engine is None:
++            errors = self._watchdogs.idle()
++        else:
++            errors = self.engine.set_config(config, verify_handback=self._watchdogs.idle)
+         if errors:
+-            return fail("configuration applied with incomplete output restoration", outputs=errors)
++            return fail("configuration unchanged after incomplete output restoration", outputs=errors)
++        self.config = config
+         return ok()
+ 
+     def save_config(self) -> dict[str, Any]:
+@@ -481,21 +528,12 @@ class FanControlService:
+                 return fail("a calibration is running")
+             try:
+                 new_config = config_module.load(self.config_path)
+-            except ValueError as exc:
++            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                 return fail(str(exc))
+             problems = validate(new_config)
+             if problems:
+                 return fail("configuration on disk is not valid", problems=problems)
+-            if (self._watchdogs.has_open_session()
+-                    and new_config.settings.watchdog_seconds != self.config.settings.watchdog_seconds):
+-                return fail("pause protected outputs before changing watchdog duration")
+-            self._watchdogs.preflight()
+-            self.config = new_config
+-            errors = self.engine.set_config(new_config) if self.engine is not None else {}
+-            errors.update(self._watchdogs.idle())
+-        if errors:
+-            return fail("configuration reloaded with incomplete output restoration", outputs=errors)
+-        return ok()
++            return self._apply_config(new_config)
+ 
+     def rescan(self) -> dict[str, Any]:
+         """Restore before discarding backend handles, then retry journal recovery."""
+@@ -536,7 +574,7 @@ class FanControlService:
+         try:
+             with state.lock(self._state_path):
+                 self._boot_id = state.boot_id()
+-                self._held = state.load(self._state_path)
++                self._held = self._load_held()
+                 self.config = config_module.load(self.config_path)
+                 self.registry.discover()
+                 self._watchdogs.bind(self.registry.controls.values())
+@@ -647,13 +685,14 @@ class FanControlService:
+                 self._cancel_calibration.set()
+                 # The calibration worker owns its cleanup, including when
+                 # cancelled. Other outputs can be released immediately.
+-                paused = self.engine.paused if self.engine is not None else set()
+-                calibrating = {
+-                    control.output_id for control in self.config.controls if control.id in paused
+-                }
++                pending = self._calibration_pending()
+                 self._watchdogs.preflight()
+-                errors = self.registry.release_all(self.registry.controls.keys() - calibrating)
++                errors = self.registry.release_all(self.registry.controls.keys() - pending.keys())
++                errors.update(pending)
+                 errors.update(self._watchdogs.idle())
++                for report in self.calibration.values():
++                    if report.get("handback") == "unresolved":
++                        errors.setdefault(report["output_id"], report["handback_error"])
+             try:
+                 config_module.save(self.config, self.config_path)
+             except OSError as exc:
+@@ -791,7 +830,9 @@ class FanControlService:
+             self._cancel_calibration.clear()
+             self.calibration[control_id] = {
+                 "control_id": control_id,
++                "output_id": self.config.control_by_id(control_id).output_id,
+                 "state": "running",
++                "handback": "pending",
+                 "percent": 100.0,
+                 "samples": [],
+             }
+@@ -810,6 +851,9 @@ class FanControlService:
+ 
+         if wait:
+             thread.join(timeout=300)
++            if thread.is_alive():
++                return fail("calibration or handback is still pending", control_id=control_id,
++                            state="running", handback="pending")
+             return self.calibration.get(control_id, fail("calibration produced no result"))
+         return ok(started=True, control_id=control_id)
+ 
+@@ -866,6 +910,8 @@ class FanControlService:
+         if control.output_id not in self.registry.controls:
+             return "the hardware for this control is not available"
+         output = self.registry.controls[control.output_id]
++        if output.restore_pending or (output.id in self._held and not output.acquired):
++            return "calibration is unavailable with unresolved output restoration"
+         if self._watchdogs.key(output) is not None and (
+             self.config.settings.watchdog_seconds or self._watchdogs.protected(output)
+         ):
+@@ -899,6 +945,7 @@ class FanControlService:
+                 output.set_percent(percent)
+ 
+         error = None
++        measurements_complete = False
+         try:
+             # Start from a known state: at full speed and done accelerating.
+             submit(100.0)
+@@ -922,6 +969,7 @@ class FanControlService:
+                 if rpm > 0:
+                     start_percent = float(percent)
+                     break
++            measurements_complete = True
+         except OSError as exc:
+             error = str(exc)
+         except Exception as exc:
+@@ -930,44 +978,42 @@ class FanControlService:
+         finally:
+             with self._lock:
+                 try:
+-                    restore_error = self.registry.release_all((output.id,)).get(output.id)
+-                    if restore_error:
+-                        error = f"{error}; restoration failed: {restore_error}" if error else restore_error
++                    failure = error or (None if measurements_complete else "measurement interrupted")
++                    result = self._finish_calibration(
++                        control, output, samples, stop_percent, start_percent, failure,
++                    )
++                    self.calibration[control_id] = result
+                 finally:
+                     if self.engine is not None:
+                         self.engine.resume(control_id)
+-
+-        if error:
+-            outcome = fail(f"calibration failed: {error}", control_id=control_id, state="failed")
+-            self.calibration[control_id] = outcome
+-            return outcome
+-
+-        # Keep the measurement on the control, the way an imported FanControl
+-        # calibration is kept, so the UI can show what this fan actually does.
+-        with self._lock:
+-            if self._cancel_calibration.is_set():
+-                outcome = fail("calibration cancelled", control_id=control_id, state="failed")
+-                self.calibration[control_id] = outcome
+-                return outcome
+-            control = self.config.control_by_id(control_id)
+-            if control is not None:
+-                control.calibration = sorted(
+-                    ([s["percent"], s["rpm"]] for s in samples), key=lambda pair: pair[0]
+-                )
+-
+-        result = {
+-            "ok": True,
+-            "state": "finished",
+-            "control_id": control_id,
+-            "samples": samples,
+-            "stop_percent": stop_percent,
+-            "start_percent": start_percent,
+-            # Leave a little headroom above the measured stop point so the fan
+-            # does not sit right on the edge of stalling.
+-            "suggested_min_percent": (stop_percent + 10.0) if stop_percent is not None else None,
+-            "suggested_stop_percent": stop_percent,
+-            "suggested_start_percent": (start_percent + 5.0) if start_percent is not None else None,
+-        }
+-        self.calibration[control_id] = result
+-        log.info("calibration of %s finished", control_id)
+         return result
++
++    def _finish_calibration(self, control, output, samples, stop_percent, start_percent, error):
++        requires_handback = output.acquired or output.restore_pending or output.id in self._held
++        restore_error = self.registry.release_all((output.id,)).get(output.id)
++        if output.acquired or output.restore_pending or output.id in self._held:
++            restore_error = restore_error or "output restoration is incomplete"
++        handback = "unresolved" if restore_error else "verified" if requires_handback else "not-required"
++        cancelled = self._cancel_calibration.is_set()
++        outcome = "cancelled" if cancelled else "failed" if error else "completed"
++        report = {"control_id": control.id, "output_id": output.id,
++                  "outcome": outcome, "handback": handback}
++        if restore_error:
++            report["handback_error"] = restore_error
++        if error or cancelled or restore_error:
++            problems = [error or ("calibration cancelled" if cancelled else None),
++                        f"restoration failed: {restore_error}" if restore_error else None]
++            return fail("; ".join(problem for problem in problems if problem), state="failed", **report)
++
++        # Publish calibration data only after the worker has verified handback.
++        control.calibration = sorted(
++            ([sample["percent"], sample["rpm"]] for sample in samples), key=lambda pair: pair[0]
++        )
++        log.info("calibration of %s finished", control.id)
++        return ok(
++            **report, state="finished", samples=samples,
++            stop_percent=stop_percent, start_percent=start_percent,
++            suggested_min_percent=(stop_percent + 10.0) if stop_percent is not None else None,
++            suggested_stop_percent=stop_percent,
++            suggested_start_percent=(start_percent + 5.0) if start_percent is not None else None,
++        )
+diff --git a/fancontrol/daemon/watchdog.py b/fancontrol/daemon/watchdog.py
+index f668300..db8efec 100644
+--- a/fancontrol/daemon/watchdog.py
++++ b/fancontrol/daemon/watchdog.py
+@@ -7,6 +7,7 @@ import math
+ import time
+ from dataclasses import dataclass, field
+ from typing import Callable
++from uuid import uuid4
+ 
+ from ..hw.hwmon import HwmonPwmOutput, HwmonWatchdog
+ 
+@@ -31,18 +32,20 @@ class Lease:
+     fault: str = ""
+     degraded: str = ""
+     decision: str = "idle"
++    renewal_uncertain: bool = False
+ 
+ 
+ class Watchdogs:
+-    def __init__(self, journal, save, *, clock=time.monotonic,
++    def __init__(self, journal, save, save_fault_backup, *, clock=time.monotonic,
+                  boot_clock: Callable[[], float] | None = None):
+         self.journal = journal
+         self.save = save
++        self.save_fault_backup = save_fault_backup
+         self.clock = clock
+         self.boot_clock = boot_clock or (lambda: time.clock_gettime(time.CLOCK_BOOTTIME))
+         self.devices: dict[str, Lease] = {}
+ 
+-    def bind(self, outputs) -> None:
++    def bind(self, outputs, *, recover_zero=False) -> None:
+         self.devices.clear()
+         for output in outputs:
+             interface = getattr(output, "watchdog", None)
+@@ -55,14 +58,32 @@ class Watchdogs:
+             lease.outputs.append(output)
+             output.clock = self.clock
+             output.watchdog_check = lambda key=key: self.check(key)
+-            output.watchdog_fault = lambda reason, key=key: self.fault(key, reason)
++            output.watchdog_fault = lambda reason, key=key: self.fault(key, reason, persist_zero=True)
+             output.watchdog_owns_fallback = lambda lease=lease: bool(lease.duration or lease.fault)
+         for lease in self.devices.values():
+             lease.outputs.sort(key=lambda output: output.id)
+         for key in self.devices.keys() & self.journal().keys():
++            marker = self.journal()[key]
++            if recover_zero and self._zero_marker(marker) and "fault" not in marker:
++                lease = self.devices[key]
++                try:
++                    if (marker.get("identity") != lease.interface.identity
++                            or marker.get("outputs") != [o.id for o in lease.outputs]
++                            or marker.get("registration") != {
++                                o.id: o.watchdog_registration() for o in lease.outputs
++                            }):
++                        raise OSError("original watchdog or channel registration cannot be verified")
++                    self.check(key)
++                except OSError as exc:
++                    self.fault(key, str(exc), persist_zero=True)
++                continue
+             self.fault(key, "unresolved watchdog session from an earlier daemon or scan")
+ 
+-    def fault(self, key: str, reason: str) -> None:
++    @staticmethod
++    def _zero_marker(marker) -> bool:
++        return isinstance(marker, dict) and type(marker.get("seconds")) is int and marker["seconds"] == 0
++
++    def fault(self, key: str, reason: str, *, persist_zero=False) -> None:
+         lease = self.devices[key]
+         if not lease.fault:
+             lease.fault = reason
+@@ -70,6 +91,16 @@ class Watchdogs:
+             for output in lease.outputs:
+                 output.invalidate_command_cache()
+             log.error("%s: %s; protected outputs require explicit recovery", key, reason)
++        marker = self.journal().get(key)
++        if persist_zero and self._zero_marker(marker) and "fault" not in marker:
++            try:
++                self.save({**self.journal(), key: {**marker, "fault": lease.fault}})
++            except OSError:
++                log.exception("%s: could not persist zero-lease ownership fault", key)
++                try:
++                    self.save_fault_backup(key, marker, lease.fault)
++                except OSError:
++                    log.exception("%s: could not persist backup zero-lease ownership fault", key)
+ 
+     @staticmethod
+     def key(output) -> str | None:
+@@ -113,6 +144,10 @@ class Watchdogs:
+         marker = {"identity": lease.interface.identity, "seconds": seconds,
+                   "outputs": [channel.id for channel in lease.outputs],
+                   "registration": {o.id: o.watchdog_registration() for o in lease.outputs}}
++        if seconds == 0:
++            marker["session_id"] = uuid4().hex
++        if lease.fault:
++            marker["fault"] = lease.fault
+         self.save({**self.journal(), key: marker})
+ 
+     def check(self, key: str) -> None:
+@@ -125,15 +160,12 @@ class Watchdogs:
+                 if configured != 0:
+                     raise OSError("watchdog already armed; exclusive ownership is unknown")
+                 return
+-            if self.boot_clock() - self.clock() - lease.sleep_offset > 1:
+-                raise OSError("suspend/resume observed during watchdog lease")
+-            if self.clock() >= lease.deadline - lease.duration / 4:
+-                raise OSError("watchdog deadline reached or too close to renew safely")
++            self._check_timing(lease, self.clock(), margin=lease.duration / 4)
+             if configured != lease.duration:
+                 raise OSError(f"watchdog readback changed to {configured}; ownership uncertain")
+         except Exception as exc:
+             if lease.duration or key in self.journal() or any(o.acquired for o in lease.outputs):
+-                self.fault(key, str(exc))
++                self.fault(key, str(exc) or type(exc).__name__, persist_zero=True)
+                 if key not in self.journal():
+                     try:
+                         self._persist_session(key, lease, 0)
+@@ -143,6 +175,12 @@ class Watchdogs:
+                 raise
+             raise OSError(f"{key}: watchdog state could not be verified: {exc}") from exc
+ 
++    def _check_timing(self, lease: Lease, now: float, *, margin: float = 0) -> None:
++        if self.boot_clock() - now - lease.sleep_offset > 1:
++            raise OSError("suspend/resume observed during watchdog lease")
++        if now >= lease.deadline - margin:
++            raise OSError("watchdog deadline reached or too close to renew safely")
++
+     def acquire(self, output, seconds: int, interval: float) -> None:
+         key = self.key(output)
+         if key is None:
+@@ -195,6 +233,45 @@ class Watchdogs:
+         return {output.id: output.feedback_observations for lease in self.devices.values()
+                 for output in lease.outputs}
+ 
++    def _verify_renewal_window(self, lease, held, active, started, *, margin=0) -> float:
++        if any(not output.control_health()["healthy"] for output in held):
++            raise OSError("PWM feedback became stale or unhealthy during renewal")
++        now = self.clock()
++        self._check_timing(lease, now, margin=margin)
++        if now - started > lease.duration / 4:
++            raise OSError("renewal exceeded the control iteration timing budget")
++        if any(entry["safety"]["state"] not in ("critical", "failsafe")
++               and entry["temperature_valid_until_monotonic"] is not None
++               and now >= entry["temperature_valid_until_monotonic"] for entry in active):
++            raise OSError("temperature feedback became stale during renewal")
++        return now
++
++    def _renew(self, lease, held, active, started) -> None:
++        submitted_at = None
++
++        def before_write(submitting: bool):
++            nonlocal submitted_at
++            now = self._verify_renewal_window(lease, held, active, started, margin=lease.duration / 4)
++            if submitting:
++                submitted_at = now
++
++        try:
++            lease.interface.write(lease.duration, expected=lease.duration, before_write=before_write)
++            if submitted_at is None:
++                raise OSError("renewal submission was not verified")
++            self._verify_renewal_window(lease, held, active, started)
++            if lease.interface.read() != lease.duration:
++                raise OSError("renewal timeout readback changed")
++            self._verify_renewal_window(lease, held, active, started)
++        except Exception as exc:
++            if submitted_at is not None:
++                lease.renewal_uncertain = True
++                raise OSError(f"watchdog renewal outcome uncertain: {exc}") from exc
++            raise
++
++        lease.deadline = submitted_at + lease.duration
++        lease.decision = "renewed"
++
+     def finish_tick(
+         self, controls, started: float, interval: float, required_tachs: set[str],
+         prior_observations: dict[str, int],
+@@ -247,25 +324,37 @@ class Watchdogs:
+                 lease.degraded = ""
+                 lease.decision = "not due"
+                 if self.clock() >= lease.deadline - lease.duration / 2:
+-                    start = self.clock()
+-                    lease.interface.write(lease.duration, expected=lease.duration)
+-                    if self.clock() >= lease.deadline:
+-                        raise OSError("renewal returned after the previous deadline")
+-                    lease.deadline = start + lease.duration
+-                    self.check(key)
+-                    lease.decision = "renewed"
++                    self._renew(lease, held, active, started)
+             except Exception as exc:
+                 self.fault(key, f"lease health or renewal failure: {exc}")
+ 
+-    def idle(self) -> dict[str, str]:
++    def can_replay_zero(self, output, key: str) -> bool:
++        lease = self.devices.get(key)
++        return (lease is not None and not lease.fault and not lease.duration
++                and any(channel is output for channel in lease.outputs)
++                and self._zero_marker(self.journal().get(key)))
++
++    def _has_output_records(self, key: str, lease: Lease) -> bool:
++        return (any(o.id in self.journal() for o in lease.outputs)
++                or any(isinstance(record, dict) and record.get("watchdog") == key
++                       for record in self.journal().values()))
++
++    def finish_zero_recovery(self) -> None:
++        ready = [key for key, lease in self.devices.items()
++                 if self._zero_marker(self.journal().get(key)) and not lease.fault
++                 and not self._has_output_records(key, lease)]
++        self.idle(ready)
++
++    def idle(self, keys=None) -> dict[str, str]:
+         errors = {}
+-        for key, lease in self.devices.items():
++        for key in self.devices if keys is None else keys:
++            lease = self.devices[key]
+             if lease.fault:
+                 errors[key] = lease.fault
+             elif key in self.journal() and not any(o.acquired for o in lease.outputs):
+                 try:
+                     self.check(key)
+-                    if any(o.id in self.journal() for o in lease.outputs):
++                    if self._has_output_records(key, lease):
+                         raise OSError("device handback is unverified")
+                     if lease.duration:
+                         if any(not o.in_firmware_mode() for o in lease.outputs):
+@@ -318,6 +407,7 @@ class Watchdogs:
+         lease.fault = lease.degraded = ""
+         lease.decision = "idle"
+         lease.duration = 0
++        lease.renewal_uncertain = False
+ 
+     def status(self) -> dict:
+         status = {}
+@@ -327,9 +417,17 @@ class Watchdogs:
+             except OSError:
+                 configured = None
+             owned = bool(lease.duration and not lease.fault and configured == lease.duration)
++            timing_warning = ""
++            if owned:
++                try:
++                    self._check_timing(lease, self.clock(), margin=lease.duration / 4)
++                except OSError as exc:
++                    owned = False
++                    timing_warning = str(exc)
+             status[key] = {"configured_seconds": configured, "owned": owned,
+-                           "fault": lease.fault, "degraded": lease.degraded,
+-                           "decision": lease.decision,
++                           "fault": lease.fault, "degraded": timing_warning or lease.degraded,
++                           "decision": "timing unverified" if timing_warning else lease.decision,
++                           "renewal_uncertain": lease.renewal_uncertain,
+                            "external_or_unknown": bool(configured and not owned),
+                            "outputs": [o.id for o in lease.outputs]}
+         for key in self.journal():
+diff --git a/fancontrol/gui/main_window.py b/fancontrol/gui/main_window.py
+index 145e84b..4c1d05a 100644
+--- a/fancontrol/gui/main_window.py
++++ b/fancontrol/gui/main_window.py
+@@ -651,7 +651,9 @@ class MainWindow(QMainWindow):
+         result = self.proxy.set_control_enabled(enabled)
+         if not result.get("ok"):
+             QMessageBox.warning(self, tr("Fan Control"), result.get("error", tr("failed")))
+-            self._set_master(not enabled)
++            actual = result.get("control_enabled", not enabled)
++            self.config.settings.control_enabled = actual
++            self._set_master(actual)
+             return
+         self.config.settings.control_enabled = enabled
+         self._set_master(enabled)
+diff --git a/fancontrol/hw/base.py b/fancontrol/hw/base.py
+index 1ef5599..9c10153 100644
+--- a/fancontrol/hw/base.py
++++ b/fancontrol/hw/base.py
+@@ -18,6 +18,10 @@ from dataclasses import dataclass, field
+ from typing import Any, Callable, Protocol
+ 
+ 
++class StartingPwmError(OSError):
++    """The observed duty prevents acquisition under explicit PWM bounds."""
++
++
+ def sanitize(part: str) -> str:
+     """Make a string safe to embed in an identifier."""
+ 
+@@ -173,6 +177,15 @@ class PwmOutput:
+         """Apply a critical-temperature or failsafe target."""
+         self.set_percent(percent)
+ 
++    def check_starting_pwm(self, bounds: tuple[float, float]) -> None:
++        """Check whether the current duty permits acquisition, where supported."""
++
++    def set_bounded_percent(self, percent: float, bounds: tuple[float, float], *, safety: bool) -> None:
++        if safety:
++            self.set_safety_percent(percent)
++        else:
++            self.set_percent(percent)
++
+     def acquire(self) -> None:
+         """Remember the firmware's settings and switch to manual control."""
+         raise NotImplementedError
+diff --git a/fancontrol/hw/hwmon.py b/fancontrol/hw/hwmon.py
+index d130ff7..ca6646d 100644
+--- a/fancontrol/hw/hwmon.py
++++ b/fancontrol/hw/hwmon.py
+@@ -19,12 +19,15 @@ import logging
+ import os
+ import re
+ import time
++from contextlib import contextmanager
++from contextvars import ContextVar
+ from dataclasses import dataclass, field
+ from pathlib import Path
+ from typing import Callable
+ 
++from ..core.safety import quantized_bounds
+ from ..core.settling import SettlingPolicy, SettlingTracker
+-from .base import DeviceInfo, FanSensor, PwmOutput, TempSensor, sanitize
++from .base import DeviceInfo, FanSensor, PwmOutput, StartingPwmError, TempSensor, sanitize
+ 
+ log = logging.getLogger(__name__)
+ 
+@@ -39,13 +42,70 @@ RESTORE_WAIT = 1.0
+ RESTORE_POLL = 0.05
+ 
+ 
++class HwmonIdentityError(OSError):
++    """The current attribute no longer belongs to the expected registration."""
++
++
++# Keep the path-based I/O entry points for ordinary observation and fault injection.
++# A control operation binds the expected identity only for its own attribute access.
++_expected_attribute: ContextVar[tuple[Path, list, Callable[[bool], None] | None] | None] = ContextVar(
++    "hwmon_expected_attribute", default=None,
++)
++
++
++@contextmanager
++def _attribute_io(path: Path):
++    binding = _expected_attribute.get()
++    if binding is None or binding[0] != path:
++        yield path
++        return
++    expected = binding[1]
++    try:
++        fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
++    except OSError as exc:
++        raise HwmonIdentityError(f"cannot open registered hwmon attribute {path}") from exc
++    try:
++        info = os.fstat(fd)
++        if [info.st_dev, info.st_ino] != expected[1:]:
++            raise HwmonIdentityError(f"hwmon attribute identity changed: {path}")
++        _verify_attribute(path, expected)
++        if binding[2] is not None:
++            binding[2](True)
++        # Reopen the pinned object, even if the discovery pathname changes.
++        # A write-mode open must never truncate a replacement before verification.
++        yield Path(f"/proc/self/fd/{fd}")
++        _verify_attribute(path, expected)
++    finally:
++        os.close(fd)
++
++
++def _verify_attribute(path: Path, expected: list) -> None:
++    try:
++        if _attribute_identity(path) == expected:
++            return
++    except OSError as exc:
++        raise HwmonIdentityError(f"cannot verify registered hwmon attribute {path}") from exc
++    raise HwmonIdentityError(f"hwmon attribute identity changed: {path}")
++
++
++def _registered_io(operation, path: Path, identity: list, *args, before_write=None):
++    token = _expected_attribute.set((path, identity, before_write))
++    try:
++        return operation(path, *args)
++    finally:
++        _expected_attribute.reset(token)
++
++
+ def hwmon_root() -> Path:
+     return Path(os.environ.get("FANCONTROL_HWMON_ROOT", DEFAULT_ROOT))
+ 
+ 
+ def _read_text(path: Path) -> str | None:
+     try:
+-        return path.read_text(errors="replace").strip()
++        with _attribute_io(path) as pinned:
++            return pinned.read_text(errors="replace").strip()
++    except HwmonIdentityError:
++        raise
+     except (OSError, ValueError):
+         return None
+ 
+@@ -61,12 +121,13 @@ def _read_int(path: Path) -> int | None:
+ 
+ 
+ def _write_int(path: Path, value: int) -> bool:
+-    try:
+-        path.write_text(f"{value}\n")
+-        return True
+-    except OSError as exc:
+-        log.warning("cannot write %s = %s: %s", path, value, exc)
+-        return False
++    with _attribute_io(path) as pinned:
++        try:
++            pinned.write_text(f"{value}\n")
++        except OSError as exc:
++            log.warning("cannot write %s = %s: %s", path, value, exc)
++            return False
++    return True
+ 
+ 
+ def _device_key(chip_dir: Path, chip_name: str) -> str:
+@@ -139,17 +200,18 @@ class HwmonWatchdog:
+     identity: list
+ 
+     def read(self) -> int:
+-        if _attribute_identity(self.path) != self.identity:
+-            raise OSError("watchdog device identity changed")
+-        seconds = _read_int(self.path)
++        seconds = _registered_io(_read_int, self.path, self.identity)
+         if seconds is None or not 0 <= seconds <= 300:
+             raise OSError("invalid watchdog timeout readback")
+         return seconds
+ 
+-    def write(self, seconds: int, *, expected: int) -> None:
++    def write(self, seconds: int, *, expected: int,
++              before_write: Callable[[bool], None] | None = None) -> None:
+         if self.read() != expected:
+             raise OSError("watchdog timeout changed before write")
+-        if not _write_int(self.path, seconds):
++        if before_write is not None:
++            before_write(False)
++        if not _registered_io(_write_int, self.path, self.identity, seconds, before_write=before_write):
+             raise OSError(f"cannot write watchdog timeout to {self.path}")
+ 
+ 
+@@ -161,7 +223,7 @@ class HwmonPwmOutput(PwmOutput):
+         return {"backend": "hwmon", "registration": self._identity()}
+ 
+     def verify_safety_firmware(self, saved: dict | None) -> None:
+-        mode = _read_int(self.enable_path) if self.enable_path is not None else None
++        mode = self._read_registered(self.enable_path) if self.enable_path is not None else None
+         if mode is None or mode < 2:
+             raise OSError("automatic hwmon mode could not be verified")
+         if saved is not None:
+@@ -190,6 +252,7 @@ class HwmonPwmOutput(PwmOutput):
+     _saved_value: int | None = None
+     _acquired: bool = False
+     _saved_identity: list | None = None
++    _registration: list = field(default_factory=list, init=False, repr=False)
+     clock: Callable[[], float] = field(default_factory=lambda: lambda: time.monotonic(), repr=False)
+     feedback_observations: int = field(default=0, init=False)
+     _command_valid: bool = field(default=False, init=False)
+@@ -208,12 +271,23 @@ class HwmonPwmOutput(PwmOutput):
+         return os.access(self.path, os.W_OK)
+ 
+     def read_percent(self) -> float | None:
+-        raw = _read_int(self.path)
++        try:
++            raw = self._read_registered(self.path)
++        except HwmonIdentityError:
++            return None
+         if raw is None:
+             return None
+         return raw / PWM_MAX_RAW * 100.0
+ 
+     def _identity(self) -> list:
++        try:
++            if self._current_identity() == self._registration:
++                return self._registration
++        except OSError as exc:
++            raise HwmonIdentityError(f"cannot verify the registration of {self.id}") from exc
++        raise HwmonIdentityError(f"{self.id} no longer identifies the registered output")
++
++    def _current_identity(self) -> list:
+         # Bind recovery to this registration, including the resolved path.
+         # A configuration ID alone can collide or refer to a replacement chip.
+         if self.enable_path is None and self.path.with_name(f"{self.path.name}_enable").exists():
+@@ -224,6 +298,25 @@ class HwmonPwmOutput(PwmOutput):
+             identity.extend(_attribute_identity(attribute))
+         return identity
+ 
++    def _attribute_access(self, operation, path: Path, *args):
++        registration = self._saved_identity if self._acquired else self._registration
++        index = 0 if path == self.path else 3
++        expected = registration[index:index + 3] if registration else []
++        if len(expected) != 3:
++            raise HwmonIdentityError(f"no registered identity for {path}")
++        try:
++            return _registered_io(operation, path, expected, *args)
++        except HwmonIdentityError:
++            if self._acquired:
++                self._lose_identity()
++            raise
++
++    def _read_registered(self, path: Path) -> int | None:
++        return self._attribute_access(_read_int, path)
++
++    def _write_registered(self, path: Path, value: int) -> bool:
++        return self._attribute_access(_write_int, path, value)
++
+     def saved_state(self) -> dict:
+         return {
+             "enable": self._saved_enable,
+@@ -252,7 +345,18 @@ class HwmonPwmOutput(PwmOutput):
+         self._saved_identity = identity
+         self._acquired = self._restore_pending = True
+ 
+-    def acquire(self) -> None:
++    def _verify_starting_pwm(self, raw: int | None, bounds: tuple[float, float]) -> None:
++        low, high = quantized_bounds(*bounds, PWM_MAX_RAW)
++        if raw is None or not 0 <= raw <= PWM_MAX_RAW:
++            raise StartingPwmError(f"cannot verify starting PWM on {self.path}")
++        if not low <= raw <= high:
++            raise StartingPwmError(f"starting PWM {raw} is outside the approved raw range {low}–{high}")
++
++    def check_starting_pwm(self, bounds: tuple[float, float]) -> None:
++        if not self._acquired:
++            self._verify_starting_pwm(self._read_registered(self.path), bounds)
++
++    def acquire(self, *, starting_bounds: tuple[float, float] | None = None) -> None:
+         if self._restore_pending:
+             raise OSError(f"{self.id} has an incomplete restoration")
+         if self._acquired:
+@@ -261,12 +365,14 @@ class HwmonPwmOutput(PwmOutput):
+         self._transition = SettlingTracker(self._transition.policy)
+         self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+         self._saved_identity = self._identity()
+-        self._saved_value = _read_int(self.path)
++        self._saved_value = self._read_registered(self.path)
+         if self._saved_value is not None and not 0 <= self._saved_value <= PWM_MAX_RAW:
+             self._saved_value = None
++        if starting_bounds is not None:
++            self._verify_starting_pwm(self._saved_value, starting_bounds)
+         self._saved_enable = None
+         if self.enable_path is not None:
+-            self._saved_enable = _read_int(self.enable_path)
++            self._saved_enable = self._read_registered(self.enable_path)
+             if self._saved_enable is None or self._saved_enable < 0:
+                 raise OSError(f"cannot read original mode from {self.enable_path}")
+         if self._saved_enable in (None, ENABLE_MANUAL) and self._saved_value is None:
+@@ -279,10 +385,19 @@ class HwmonPwmOutput(PwmOutput):
+         if self.watchdog_check is not None:
+             self.watchdog_check()
+         self._check_identity()
++        if starting_bounds is not None:
++            try:
++                self._verify_starting_pwm(self._read_registered(self.path), starting_bounds)
++            except StartingPwmError:
++                # A bookkeeping record exists, but no output write was attempted.
++                self._acquired = self._restore_pending = False
++                self._after_restore()
++                raise
+         if self.enable_path is not None and self._saved_enable != ENABLE_MANUAL:
+-            if (not _write_int(self.enable_path, ENABLE_MANUAL)
+-                    or _read_int(self.enable_path) != ENABLE_MANUAL):
++            if (not self._write_registered(self.enable_path, ENABLE_MANUAL)
++                    or self._read_registered(self.enable_path) != ENABLE_MANUAL):
+                 raise OSError(f"cannot verify manual mode on {self.enable_path}")
++        self._check_identity()
+         self._restore_pending = False
+         log.info("took manual control of %s (was enable=%s)", self.id, self._saved_enable)
+ 
+@@ -312,6 +427,7 @@ class HwmonPwmOutput(PwmOutput):
+         if self._saved_enable in (None, ENABLE_MANUAL):
+             wait = min(RESTORE_WAIT, max(0.0, deadline - time.monotonic()))
+             self._restore_value(self.path, self._saved_value, wait=wait)
++        self._check_identity()
+         self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+         self._after_restore()
+         self._transition = SettlingTracker(self._transition.policy)
+@@ -320,7 +436,7 @@ class HwmonPwmOutput(PwmOutput):
+ 
+     def _restore_value(self, path: Path, target: int | None, wait: float = 0.0) -> None:
+         sampled_at = self.clock()
+-        current = _read_int(path)
++        current = self._read_registered(path)
+         is_pwm = path == self.path
+         tracker = self._restoration
+         if is_pwm:
+@@ -337,7 +453,7 @@ class HwmonPwmOutput(PwmOutput):
+                 self._restoration = SettlingTracker(tracker.policy, exact=True)
+             elif corrective:
+                 tracker.record_retry()
+-            if not _write_int(path, target):
++            if not self._write_registered(path, target):
+                 raise OSError(f"cannot restore {path} to {target}")
+             if is_pwm:
+                 accepted_at = self.clock()
+@@ -348,7 +464,7 @@ class HwmonPwmOutput(PwmOutput):
+         deadline = time.monotonic() + wait
+         while True:
+             sampled_at = self.clock()
+-            current = _read_int(path)
++            current = self._read_registered(path)
+             if is_pwm:
+                 tracker.observe(current, sampled_at)
+             if current == target:
+@@ -391,8 +507,12 @@ class HwmonPwmOutput(PwmOutput):
+     def set_percent(self, percent: float) -> None:
+         self._set_percent(percent, safety=False)
+ 
+-    def _set_percent(self, percent: float, *, safety: bool) -> None:
+-        self.acquire()
++    def set_bounded_percent(self, percent: float, bounds: tuple[float, float], *, safety: bool) -> None:
++        self._set_percent(percent, safety=safety, starting_bounds=bounds)
++
++    def _set_percent(self, percent: float, *, safety: bool,
++                     starting_bounds: tuple[float, float] | None = None) -> None:
++        self.acquire(starting_bounds=starting_bounds)
+         raw = int(round(max(0.0, min(100.0, percent)) / 100.0 * PWM_MAX_RAW))
+         if self.watchdog_check is not None:
+             try:
+@@ -402,7 +522,7 @@ class HwmonPwmOutput(PwmOutput):
+                 self._restore_pending = True
+                 raise
+         self._check_identity()
+-        if self.enable_path is not None and _read_int(self.enable_path) != ENABLE_MANUAL:
++        if self.enable_path is not None and self._read_registered(self.enable_path) != ENABLE_MANUAL:
+             self.invalidate_command_cache()
+             self._restore_pending = True
+             raise OSError(f"cannot verify continued manual mode on {self.enable_path}")
+@@ -413,6 +533,7 @@ class HwmonPwmOutput(PwmOutput):
+         if not safety_entry:
+             tracker.safety = safety
+         self._sample_transition(tracker)
++        self._check_identity()
+         now = self.clock()
+         same_target = raw == tracker.target
+         new_safety_episode = safety_entry and not same_target and tracker.status(now)["healthy"]
+@@ -433,7 +554,7 @@ class HwmonPwmOutput(PwmOutput):
+             return
+ 
+         self._command_valid = False
+-        if not _write_int(self.path, raw):
++        if not self._write_registered(self.path, raw):
+             raise OSError(f"cannot write {self.path}")
+         self._command_valid = True
+         self._safety_command = safety
+@@ -446,22 +567,23 @@ class HwmonPwmOutput(PwmOutput):
+         if corrective:
+             tracker.retry_accepted(accepted_at)
+         self._sample_transition(tracker)
++        self._check_identity()
+         if tracker.fault and tracker.fault != previous_fault:
+             log.warning("%s: %s", self.id, tracker.fault)
+ 
+     def _sample_transition(self, tracker: SettlingTracker) -> None:
+         # The driver may sample near the beginning of a slow read.
+         sampled_at = self.clock()
+-        tracker.observe(_read_int(self.path), sampled_at)
++        tracker.observe(self._read_registered(self.path), sampled_at)
+         if tracker.target is not None:
+             self.feedback_observations += 1
+ 
+     def in_firmware_mode(self) -> bool:
+-        return self.enable_path is not None and _read_int(self.enable_path) == 2
++        return self.enable_path is not None and self._read_registered(self.enable_path) == 2
+ 
+     def verify_manual_ownership(self) -> None:
+         self._check_identity()
+-        if self.enable_path is None or _read_int(self.enable_path) != ENABLE_MANUAL:
++        if self.enable_path is None or self._read_registered(self.enable_path) != ENABLE_MANUAL:
+             raise OSError(f"manual ownership of {self.id} was lost or is unreadable")
+ 
+     def watchdog_registration(self) -> list:
+@@ -480,20 +602,21 @@ class HwmonPwmOutput(PwmOutput):
+         self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+         self._restore_pending = self._acquired = False
+ 
++    def _lose_identity(self) -> None:
++        self.invalidate_command_cache()
++        self._transition = SettlingTracker(self._transition.policy)
++        self._restoration = SettlingTracker(self._restoration.policy, exact=True)
++        self._restore_pending = True
++
+     def _check_identity(self) -> None:
+         try:
+             if self._identity() == self._saved_identity:
+                 return
+-        except OSError:
+-            self.invalidate_command_cache()
+-            self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+-            self._restore_pending = True
++        except HwmonIdentityError:
++            self._lose_identity()
+             raise
+-        self.invalidate_command_cache()
+-        self._transition = SettlingTracker(self._transition.policy)
+-        self._restoration = SettlingTracker(self._restoration.policy, exact=True)
+-        self._restore_pending = True
+-        raise OSError(f"{self.id} no longer identifies the acquired output")
++        self._lose_identity()
++        raise HwmonIdentityError(f"{self.id} no longer identifies the acquired output")
+ 
+ 
+ class HwmonBackend:
+@@ -514,6 +637,10 @@ class HwmonBackend:
+             return temps, fans, pwms
+ 
+         for chip_dir in sorted(self.root.iterdir(), key=lambda p: p.name):
++            try:
++                chip_registration = _attribute_identity(chip_dir)
++            except OSError:
++                continue
+             chip_name = _read_text(chip_dir / "name") or chip_dir.name
+             key = _device_key(chip_dir, chip_name)
+             device = DeviceInfo(
+@@ -525,7 +652,13 @@ class HwmonBackend:
+             )
+             temps.extend(self._temps(chip_dir, device))
+             fans.extend(self._fans(chip_dir, device))
+-            pwms.extend(self._pwms(chip_dir, device))
++            try:
++                outputs = self._pwms(chip_dir, device)
++                _verify_attribute(chip_dir, chip_registration)
++            except OSError as exc:
++                log.warning("cannot register PWM outputs from %s: %s", chip_dir, exc)
++            else:
++                pwms.extend(outputs)
+ 
+         return temps, fans, pwms
+ 
+@@ -571,17 +704,21 @@ class HwmonBackend:
+             channel = path.name
+             enable_path = chip_dir / f"{channel}_enable"
+             name = _label(chip_dir, channel, f"{device.label} {channel}")
+-            result.append(
+-                HwmonPwmOutput(
+-                    id=f"hwmon:{device.key}:{channel}",
+-                    name=name,
+-                    device=device,
+-                    path=path,
+-                    enable_path=enable_path if enable_path.exists() else None,
+-                    watchdog=watchdog,
+-                    can_stop=True,
+-                )
++            output = HwmonPwmOutput(
++                id=f"hwmon:{device.key}:{channel}",
++                name=name,
++                device=device,
++                path=path,
++                enable_path=enable_path if enable_path.exists() else None,
++                watchdog=watchdog,
++                can_stop=True,
+             )
++            try:
++                output._registration = output._current_identity()
++            except OSError as exc:
++                log.warning("cannot register %s: %s", output.id, exc)
++                continue
++            result.append(output)
+         return result
+ 
+     def close(self) -> None:
+diff --git a/tests/daemon_lifecycle_helper.py b/tests/daemon_lifecycle_helper.py
+index d2fa717..fab30d6 100644
+--- a/tests/daemon_lifecycle_helper.py
++++ b/tests/daemon_lifecycle_helper.py
+@@ -16,7 +16,7 @@ import time
+ from pathlib import Path
+ 
+ 
+-def main(workdir: str) -> int:
++def main(workdir: str, watchdog_capable: bool = False) -> int:
+     root = Path(workdir)
+     hwmon = root / "hwmon"
+     config = root / "config.json"
+@@ -31,7 +31,12 @@ def main(workdir: str) -> int:
+ 
+     sim = Simulator(hwmon)
+     sim.default_layout()
++    if watchdog_capable:
++        sim.chips[0].name = "nct6687"
+     sim.build()
++    watchdog_file = hwmon / "hwmon0" / "fan_control_watchdog"
++    if watchdog_capable:
++        watchdog_file.write_text("0")
+ 
+     log = root / "daemon.log"
+     with open(log, "w") as handle:
+@@ -80,9 +85,12 @@ def main(workdir: str) -> int:
+         result["exit_seconds"] = None
+ 
+     result["enable_after_stop"] = enable_file.read_text().strip()
++    result["shutdown_state_removed"] = not Path(env["FANCONTROL_STATE"]).exists()
+     result["log"] = log.read_text(errors="replace")[-2000:]
+ 
+     result.update(_crash_recovery(root, env, config, enable_file))
++    if watchdog_capable:
++        result["watchdog_after_recovery"] = watchdog_file.read_text().strip()
+     print(json.dumps(result))
+     return 0
+ 
+@@ -114,6 +122,11 @@ def _crash_recovery(root, env, config, enable_file) -> dict[str, object]:
+ 
+     out["crash_enable_while_running"] = enable_file.read_text().strip()
+     out["crash_state_file_written"] = state.exists()
++    if state.exists():
++        out["crash_watchdog_markers"] = {
++            key: record["seconds"] for key, record in json.loads(state.read_text()).items()
++            if key.startswith("watchdog:")
++        }
+ 
+     daemon.kill()
+     daemon.wait(timeout=5)
+@@ -140,6 +153,7 @@ def _crash_recovery(root, env, config, enable_file) -> dict[str, object]:
+     time.sleep(1)
+ 
+     out["crash_enable_after_recovery"] = enable_file.read_text().strip()
++    out["crash_state_removed_after_recovery"] = not state.exists()
+     out["crash_recovery_log"] = log2.read_text(errors="replace")[-1500:]
+ 
+     daemon.send_signal(signal.SIGTERM)
+@@ -151,4 +165,4 @@ def _crash_recovery(root, env, config, enable_file) -> dict[str, object]:
+ 
+ 
+ if __name__ == "__main__":
+-    raise SystemExit(main(sys.argv[1]))
++    raise SystemExit(main(sys.argv[1], "--watchdog-capable" in sys.argv[2:]))
+diff --git a/tests/test_daemon_lifecycle.py b/tests/test_daemon_lifecycle.py
+index 759452a..e5a79b4 100644
+--- a/tests/test_daemon_lifecycle.py
++++ b/tests/test_daemon_lifecycle.py
+@@ -44,18 +44,20 @@ def _helper_env() -> dict[str, str]:
+     return {**os.environ, "PYTHONPATH": os.pathsep.join(paths)}
+ 
+ 
+-@pytest.fixture(scope="module")
+-def lifecycle(tmp_path_factory):
++@pytest.fixture(scope="module", params=[False, True], ids=["ordinary", "zero-lease"])
++def lifecycle(tmp_path_factory, request):
+     workdir = tmp_path_factory.mktemp("lifecycle")
++    extra = ["--watchdog-capable"] if request.param else []
+     completed = subprocess.run(
+-        ["dbus-run-session", "--", sys.executable, str(HELPER), str(workdir)],
++        ["dbus-run-session", "--", sys.executable, str(HELPER), str(workdir), *extra],
+         capture_output=True, text=True, timeout=180,
+         cwd=str(Path(__file__).resolve().parent.parent),
+         env=_helper_env(),
+     )
+     if completed.returncode != 0 or not completed.stdout.strip():
+         pytest.fail(f"helper failed: {completed.returncode}\n{completed.stderr[-2000:]}")
+-    return json.loads(completed.stdout.strip().splitlines()[-1])
++    return {**json.loads(completed.stdout.strip().splitlines()[-1]),
++            "watchdog_capable": request.param}
+ 
+ 
+ def test_the_daemon_publishes_itself(lifecycle):
+@@ -81,6 +83,7 @@ def test_the_firmware_gets_the_fan_back(lifecycle):
+     """The part that actually matters: a stuck fan is a hot machine."""
+ 
+     assert lifecycle["enable_after_stop"] == "2"
++    assert lifecycle["shutdown_state_removed"] is True
+ 
+ 
+ def test_it_says_so_in_the_log(lifecycle):
+@@ -94,6 +97,8 @@ def test_it_says_so_in_the_log(lifecycle):
+ def test_a_held_output_is_recorded_while_running(lifecycle):
+     assert lifecycle["crash_enable_while_running"] == "1"
+     assert lifecycle["crash_state_file_written"] is True
++    seconds = list(lifecycle["crash_watchdog_markers"].values())
++    assert seconds == ([0] if lifecycle["watchdog_capable"] else [])
+ 
+ 
+ def test_killing_it_leaves_the_fan_pinned(lifecycle):
+@@ -107,3 +112,6 @@ def test_the_next_start_hands_the_fan_back(lifecycle):
+ 
+     assert lifecycle["crash_enable_after_recovery"] == "2"
+     assert "held by a previous run" in lifecycle["crash_recovery_log"]
++    assert lifecycle["crash_state_removed_after_recovery"] is True
++    if lifecycle["watchdog_capable"]:
++        assert lifecycle["watchdog_after_recovery"] == "0"
+diff --git a/tests/test_engine.py b/tests/test_engine.py
+index eab352e..b54cb58 100644
+--- a/tests/test_engine.py
++++ b/tests/test_engine.py
+@@ -324,6 +324,7 @@ def test_safety_entry_and_reentry_submit_same_raw_target_once(registry, monkeypa
+     config.settings.emergency_recovery_seconds = 2
+     engine = ControlEngine(registry, config, clock=lambda: now)
+     output = registry.controls[output_id]
++    output.path.write_text("127")  # Start within the explicit 50% ceiling.
+     writes = []
+     real_write = hwmon._write_int
+ 
+diff --git a/tests/test_hwmon.py b/tests/test_hwmon.py
+index b011726..009ba2e 100644
+--- a/tests/test_hwmon.py
++++ b/tests/test_hwmon.py
+@@ -112,7 +112,8 @@ def test_restore_original_duty_waits_for_readback(registry, monkeypatch, has_ena
+         output.enable_path.write_text("1")
+     else:
+         output.enable_path.unlink()
+-        output.enable_path = None
++        registry.discover()
++        output = registry.controls[output.id]
+     output.path.write_text("73")
+     output.set_percent(60)
+     real_read = hwmon._read_int
+@@ -520,3 +521,41 @@ def test_reacquisition_does_not_reuse_previous_feedback_or_command_time(registry
+     assert health["feedback_at_monotonic"] is None
+     assert health["reason"] == "waiting for PWM feedback"
+     assert not health["healthy"]
++
++
++def test_acquisition_refuses_attribute_replaced_since_discovery(registry):
++    output = next(iter(registry.controls.values()))
++    old = output.enable_path.with_suffix(".old")
++    output.enable_path.rename(old)
++    output.enable_path.write_text("2")
++
++    with pytest.raises(OSError, match="registered output"):
++        output.set_percent(70)
++
++    assert not output.acquired
++    assert old.read_text().strip() == "2"
++    assert output.enable_path.read_text() == "2"
++
++
++def test_command_write_remains_bound_after_descriptor_is_pinned(registry, monkeypatch):
++    from pathlib import Path
++
++    output = next(iter(registry.controls.values()))
++    output.set_percent(60)
++    old = output.path.with_suffix(".old")
++    write = Path.write_text
++
++    def replace_after_pin(path, data, *args, **kwargs):
++        if path.parent == Path("/proc/self/fd") and path.resolve() == output.path:
++            output.path.rename(old)
++            write(output.path, "42")
++        return write(path, data, *args, **kwargs)
++
++    monkeypatch.setattr(Path, "write_text", replace_after_pin)
++    with pytest.raises(OSError, match="identity changed"):
++        output.set_percent(70)
++
++    assert output.path.read_text() == "42"
++    assert old.read_text().strip() == "178"
++    assert output.restore_pending
++    assert not output.control_health()["healthy"]
+diff --git a/tests/test_safety.py b/tests/test_safety.py
+index 395ea58..aecf10c 100644
+--- a/tests/test_safety.py
++++ b/tests/test_safety.py
+@@ -35,9 +35,10 @@ def test_emergency_bypasses_cap_offset_zero_rpm_slew_and_manual_override(registr
+ 
+ 
+ def test_explicit_pump_operating_range_is_quantized_inward(registry):
+-    config, _, sensor_id = build(registry, safety_min_percent=25, safety_max_percent=50,
++    config, output_id, sensor_id = build(registry, safety_min_percent=25, safety_max_percent=50,
+                                 manual_percent=0, offset_percent=-100)
+     engine = ControlEngine(registry, config)
++    registry.controls[output_id].path.write_text("127")
+     sensor = registry.temps[sensor_id]
+     sensor.path.write_text("40000")
+     assert engine.tick().controls["control"]["commanded_percent"] == pytest.approx(64 / 255 * 100)
+diff --git a/tests/test_safety_checkpoint.py b/tests/test_safety_checkpoint.py
+index 67ea780..de85911 100644
+--- a/tests/test_safety_checkpoint.py
++++ b/tests/test_safety_checkpoint.py
+@@ -190,6 +190,8 @@ def test_cancelled_calibration_worker_never_writes_after_emergency_takes_ownersh
+         service._calibration_thread.join(2)
+     assert not service._calibration_thread.is_alive()
+     assert service.calibration["control"]["state"] == "failed"
++    assert service.calibration["control"]["outcome"] == "cancelled"
++    assert service.calibration["control"]["handback"] == "verified"
+     assert [value for attr, value in writes if attr == output.path] == [255]
+     assert writes[len(before):] == [(output.enable_path, 2)]
+     assert service.tick()["controls"]["control"]["commanded_percent"] == 100
+@@ -295,3 +297,148 @@ def test_completed_safety_transition_retires_only_live_intent(rig):
+     assert set(records) == {output_id}
+     assert service.shutdown()["ok"]
+     assert not journal.exists()
++
++
++@pytest.mark.parametrize("trigger", ["critical", "failsafe"])
++@pytest.mark.parametrize("edit", [
++    "threshold", "limits", "curve", "replace-sensor", "remove-sensor",
++    "remove-control", "replace-control", "replace-output", "invalid",
++])
++def test_reload_preserves_active_emergency_bindings(rig, monkeypatch, trigger, edit):
++    registry, path, journal, output_id, sensor_id, start = rig
++    service = start()
++    sensor = registry.temps[sensor_id]
++    sensor.path.write_text("95000" if trigger == "critical" else "-273000")
++    assert service.tick()["controls"]["control"]["safety"]["state"] == trigger
++    before_config = service.get_config()
++    before_journal = journal.read_bytes()
++    output = registry.controls[output_id]
++
++    pending = config_module.load(path)
++    control = pending.controls[0]
++    other_sensor = next(key for key in registry.temps if key != sensor_id)
++    if edit == "threshold":
++        pending.settings.critical_temperature = 0
++    elif edit == "limits":
++        control.safety_max_percent = 70
++    elif edit == "curve":
++        pending.curves[0].points[1].percent = 30
++    elif edit == "replace-sensor":
++        pending.curves[0].sensor_id = other_sensor
++    elif edit == "remove-sensor":
++        control.curve_id = ""
++        pending.curves.clear()
++    elif edit == "remove-control":
++        pending.controls.clear()
++    elif edit == "replace-control":
++        control.id = "replacement"
++    elif edit == "replace-output":
++        control.output_id = next(key for key in registry.controls if key != output_id)
++    else:
++        pending.settings.emergency_hysteresis = -1
++    config_module.save(pending, path)
++
++    writes = []
++    write = hwmon._write_int
++
++    def capture(attr, raw):
++        writes.append((attr, raw))
++        return write(attr, raw)
++
++    monkeypatch.setattr(hwmon, "_write_int", capture)
++    result = service.reload_config()
++    assert not result["ok"]
++    expected_error = "not valid" if edit == "invalid" else "emergency cooling"
++    assert expected_error in result["error"]
++    assert service.get_config() == before_config
++    assert journal.read_bytes() == before_journal
++    assert not writes
++    entry = service.tick()["controls"]["control"]
++    assert entry["safety"]["state"] == trigger
++    assert output.enable_path.read_text().strip() == "1"
++
++
++def test_set_config_cannot_bypass_emergency_reload_guard(rig):
++    registry, _, journal, _, sensor_id, start = rig
++    service = start()
++    registry.temps[sensor_id].path.write_text("95000")
++    service.tick()
++    original = service.get_config()
++    recovery = journal.read_bytes()
++    changed = service.get_config()
++    changed["settings"]["critical_temperature"] = 110
++    assert not service.set_config(changed, save=False)["ok"]
++    assert service.get_config() == original
++    assert journal.read_bytes() == recovery
++    assert service.tick()["controls"]["control"]["safety"]["state"] == "critical"
++
++
++@pytest.mark.parametrize("trigger", ["critical", "failsafe"])
++def test_same_config_reload_restarts_emergency_recovery_dwell(rig, trigger):
++    registry, path, _, _, sensor_id, start = rig
++    config = config_module.load(path)
++    config.settings.emergency_recovery_seconds = 3
++    config.settings.update_interval = 1
++    config_module.save(config, path)
++    service = start()
++    now = 0.0
++    service._watchdogs.clock = lambda: now
++    service._watchdogs.boot_clock = lambda: now
++    sensor = registry.temps[sensor_id]
++
++    def safety():
++        return service.tick()["controls"]["control"]["safety"]["state"]
++
++    sensor.path.write_text("95000" if trigger == "critical" else "-273000")
++    assert safety() == trigger
++    sensor.path.write_text("40000")
++    for now in (1, 2, 3):
++        assert safety() == trigger
++
++    assert service.reload_config()["ok"]
++    for now in (4, 5, 6):
++        assert safety() == trigger
++    now = 7
++    assert safety() in ("normal", "recovery")
++    for now in range(8, 30):
++        if safety() == "normal":
++            break
++    else:
++        pytest.fail("emergency step-down did not complete")
++    edited = config_module.load(path)
++    edited.settings.critical_temperature = 85
++    config_module.save(edited, path)
++    assert service.reload_config()["ok"]
++    sensor.path.write_text("87000")
++    now += 1
++    assert safety() == "critical"
++
++
++def test_reload_does_not_clear_fault_after_incomplete_emergency_handback(rig, monkeypatch):
++    registry, _, journal, output_id, sensor_id, start = rig
++    service = start()
++    output = registry.controls[output_id]
++    sensor = registry.temps[sensor_id]
++    sensor.path.write_text("95000")
++    assert service.tick()["controls"]["control"]["safety"]["state"] == "critical"
++    write = hwmon._write_int
++    monkeypatch.setattr(hwmon, "_write_int", lambda path, value: (
++        False if path in (output.path, output.enable_path) else write(path, value)
++    ))
++    for _ in range(3):
++        # Invalidate deduplication to inject successive failed safety submissions.
++        output.invalidate_command_cache()
++        service.tick()
++    before_journal = journal.read_bytes()
++    assert service.get_status()["ownership_errors"][output_id]
++    assert json.loads(before_journal)["safety:" + output_id]["phase"] == "fault"
++    assert service.reload_config()["ok"]
++    assert journal.read_bytes() == before_journal
++    assert service.get_status()["ownership_errors"][output_id]
++    assert service.tick()["controls"]["control"]["safety_fault"]
++    assert not service.set_control_enabled(False)["ok"]
++    assert output.enable_path.read_text().strip() == "1"
++    monkeypatch.setattr(hwmon, "_write_int", write)
++    assert service.set_control_enabled(False)["ok"]
++    assert output.enable_path.read_text().strip() == "2"
++    assert "safety:" + output_id in json.loads(journal.read_text())
+diff --git a/tests/test_service.py b/tests/test_service.py
+index 9a0b9d0..3f49856 100644
+--- a/tests/test_service.py
++++ b/tests/test_service.py
+@@ -217,6 +217,8 @@ def test_calibration_measures_where_the_fan_stops_and_starts(service, simulator)
+     result = service.calibrate(control.id, wait=True)
+ 
+     assert result["ok"] is True
++    assert result["outcome"] == "completed"
++    assert result["handback"] == "verified"
+     # The simulated fan needs 12% to keep turning, so calibration has to find
+     # the stop point just below that and suggest a minimum above it.
+     assert result["stop_percent"] is not None
+@@ -515,6 +517,7 @@ def test_reload_failure_remains_visible_and_retryable(service, monkeypatch):
+ 
+     (output,) = _enable_outputs(service)
+     service.tick()
++    original_config = service.get_config()
+     new_config = service.get_config()
+     new_config["controls"][0]["enabled"] = False
+     service.config_path.write_text(json.dumps(new_config))
+@@ -524,6 +527,7 @@ def test_reload_failure_remains_visible_and_retryable(service, monkeypatch):
+         result = service.reload_config()
+         assert not result["ok"]
+         assert output.id in result["outputs"]
++        assert service.get_config() == original_config
+         assert output.id in service.tick()["ownership_errors"]
+ 
+     assert service.rescan()["ok"]
+@@ -545,6 +549,8 @@ def test_calibration_cleanup_failure_is_reported_and_retained(service, monkeypat
+         patch.setattr(hwmon, "_write_int", fail_restore)
+         result = service.calibrate(control.id, wait=True)
+         assert not result["ok"]
++        assert result["outcome"] == "completed"
++        assert result["handback"] == "unresolved"
+         assert control.id not in service.engine.paused
+         assert output.id in service.get_status()["ownership_errors"]
+         assert not control.calibration
+@@ -553,6 +559,7 @@ def test_calibration_cleanup_failure_is_reported_and_retained(service, monkeypat
+     service.tick()
+     assert not output.acquired
+     assert not service._state_path.exists()
++    assert service.get_status()["calibration"][control.id]["handback"] == "verified"
+ 
+ 
+ def test_pause_cancels_calibration_and_restores_output(service, monkeypatch):
+@@ -570,9 +577,14 @@ def test_pause_cancels_calibration_and_restores_output(service, monkeypatch):
+     assert writing.wait(2)
+     assert not service.reload_config()["ok"]
+     assert not service.rescan()["ok"]
+-    assert service.set_control_enabled(False)["ok"]
++    result = service.set_control_enabled(False)
++    assert not result["ok"]
++    assert result["control_enabled"] is False
++    assert output.id in result["outputs"]
+     service._calibration_thread.join(timeout=2)
+     assert service.calibration[control.id]["state"] == "failed"
++    assert service.calibration[control.id]["outcome"] == "cancelled"
++    assert service.calibration[control.id]["handback"] == "verified"
+     assert not output.acquired
+     assert not service._state_path.exists()
+ 
+@@ -711,7 +723,8 @@ def test_journaled_acquire_detects_replacement_before_any_write(service, monkeyp
+     (output,) = _enable_outputs(service)
+     if original_mode is None:
+         output.enable_path.unlink()
+-        output.enable_path = None
++        assert service.rescan()["ok"]
++        (output,) = _enable_outputs(service)
+     else:
+         output.enable_path.write_text(str(original_mode))
+     original_save = state.save
+@@ -982,3 +995,101 @@ def test_rejected_manual_restore_reassertion_retries_before_cooldown(service, mo
+     output.path.write_text("90")
+     output.release_before(hwmon.time.monotonic())
+     assert not service._state_path.exists()
++
++
++def test_restart_does_not_restore_replacement_inserted_after_validation(service, monkeypatch):
++    from fancontrol.hw import hwmon
++
++    (output,) = _enable_outputs(service)
++    output.set_percent(60)
++    journal = service._state_path
++    original = json.loads(journal.read_text())
++    service._journal_lock.close()
++    original_write = hwmon._write_int
++    previous_mode = output.enable_path.with_suffix(".old")
++
++    def replace_before_restore(path, value):
++        if path == output.enable_path and value == 2 and not previous_mode.exists():
++            path.rename(previous_mode)
++            path.write_text("0")
++        return original_write(path, value)
++
++    monkeypatch.setattr(hwmon, "_write_int", replace_before_restore)
++    restarted = FanControlService(config_path=service.config_path, registry=service.registry)
++    restarted.start()
++
++    assert output.enable_path.read_text() == "0"
++    assert previous_mode.read_text().strip() == "1"
++    assert json.loads(journal.read_text()) == original
++    assert "identity changed" in restarted.get_status()["ownership_errors"][output.id]
++    assert not restarted.shutdown()["ok"]
++    restarted._journal_lock.close()
++
++
++def test_calibration_handback_pending_until_blocked_worker_can_restore(service, monkeypatch):
++    (output,) = _enable_outputs(service)
++    control = service.config.controls[0]
++    reading, unblock = threading.Event(), threading.Event()
++
++    def settle(_fan):
++        reading.set()
++        assert unblock.wait(2)
++        return 1000
++
++    monkeypatch.setattr(service, "_settled_rpm", settle)
++    assert service.calibrate(control.id)["ok"]
++    try:
++        assert reading.wait(2)
++        assert service.get_status()["calibration"][control.id]["handback"] == "pending"
++        result = service.set_control_enabled(False)
++        assert result["ok"] is False
++        assert result["control_enabled"] is False
++        assert "pending" in result["outputs"][output.id]
++        status = service.get_status()
++        assert status["calibration"][control.id]["state"] == "running"
++        assert status["calibration"][control.id]["cancel_requested"]
++        assert status["calibration"][control.id]["handback"] == "pending"
++        assert output.id in status["ownership_errors"]
++        assert output.enable_path.read_text().strip() == "1"
++        assert output.id in json.loads(service._state_path.read_text())
++    finally:
++        unblock.set()
++        service._calibration_thread.join(2)
++    assert not service._calibration_thread.is_alive()
++    report = service.get_status()["calibration"][control.id]
++    assert (report["outcome"], report["handback"]) == ("cancelled", "verified")
++    assert not service.get_status()["ownership_errors"]
++    assert output.enable_path.read_text().strip() == "2"
++    assert service.set_control_enabled(False)["ok"]
++
++
++def test_calibration_disappearance_preserves_recovery_across_restart(service, monkeypatch):
++    (output,) = _enable_outputs(service)
++    control = service.config.controls[0]
++    unavailable = output.path.with_suffix(".unavailable")
++
++    def disappear(_fan):
++        output.path.rename(unavailable)
++        return 1000
++
++    monkeypatch.setattr(service, "_settled_rpm", disappear)
++    report = service.calibrate(control.id, wait=True)
++    assert not report["ok"]
++    assert (report["outcome"], report["handback"]) == ("failed", "unresolved")
++    assert report["handback_error"]
++    journal = service._state_path
++    before = journal.read_bytes()
++    assert output.id in json.loads(before)
++    service._journal_lock.close()
++
++    restarted = FanControlService(config_path=service.config_path, registry=service.registry)
++    restarted.start()
++    assert restarted.get_status()["ownership_errors"][output.id] == "output is missing"
++    assert journal.read_bytes() == before
++    assert output.enable_path.read_text().strip() == "1"
++
++    unavailable.rename(output.path)
++    assert restarted.rescan()["ok"]
++    assert not journal.exists()
++    assert output.enable_path.read_text().strip() == "2"
++    assert restarted.shutdown()["ok"]
+diff --git a/tests/test_watchdog.py b/tests/test_watchdog.py
+index 5a75200..74d24b5 100644
+--- a/tests/test_watchdog.py
++++ b/tests/test_watchdog.py
+@@ -579,6 +579,58 @@ def test_foreign_watchdog_found_during_opt_out_remains_latched_after_restart(mac
+     assert fake.calls == calls
+ 
+ 
++def test_zero_lease_restart_reports_partial_handback_and_keeps_recovery_records(machine):
++    fake, start, journal = machine
++    previous = start()
++    first, second = enable(previous)
++    key = previous._watchdogs.key(first)
++    previous.config.settings.watchdog_seconds = 0
++    previous.tick()
++    previous._journal_lock.close()
++
++    fake.failed_paths.add(first.enable_path)
++    service = start()
++    assert first.enable_path.read_text().strip() == "1"
++    assert second.enable_path.read_text().strip() == "2"
++    assert set(json.loads(journal.read_text())) == {key, first.id}
++    assert "cannot restore" in service.get_status()["ownership_errors"][first.id]
++    assert not service.shutdown()["ok"]
++    assert set(json.loads(journal.read_text())) == {key, first.id}
++    assert not fake.writes(first.watchdog.path)
++
++    fake.failed_paths.clear()
++    assert service.shutdown()["ok"]
++    assert first.enable_path.read_text().strip() == "2"
++    assert not journal.exists()
++    assert not fake.writes(first.watchdog.path)
++
++
++@pytest.mark.parametrize("obstruction", ["foreign", "registration", "watchdog-registration"])
++def test_zero_lease_restart_refuses_unverified_device(machine, obstruction):
++    fake, start, journal = machine
++    previous = start()
++    first, _ = enable(previous)
++    key = previous._watchdogs.key(first)
++    previous.config.settings.watchdog_seconds = 0
++    previous.tick()
++    previous._journal_lock.close()
++
++    if obstruction == "foreign":
++        first.watchdog.path.write_text("60")
++    else:
++        replaced = first.path if obstruction == "registration" else first.watchdog.path
++        replaced.rename(replaced.with_suffix(".old"))
++        replaced.write_text("0")
++    calls = list(fake.calls)
++    service = start()
++    assert fake.calls == calls
++    assert service.get_status()["watchdogs"][key]["fault"]
++    records = json.loads(journal.read_text())
++    assert first.id in records
++    assert records[key]["fault"]
++    service._journal_lock.close()
++
++
+ def test_watchdog_renews_during_measured_progress_but_stuck_pwm_loses_protection(machine, monkeypatch):
+     fake, start, journal = machine
+     service = start()
+@@ -778,3 +830,232 @@ def test_emergency_rpm_grace_prevents_immediate_mechanical_stall(machine):
+         status = service.tick()
+         assert not status["controls"][control.id]["stalled"]
+         assert not status["watchdogs"][service._watchdogs.key(first)]["fault"]
++
++
++def test_zero_lease_fault_save_failure_keeps_restart_latched(machine, monkeypatch):
++    from fancontrol.daemon import state
++
++    fake, start, journal = machine
++    previous = start()
++    first, _ = enable(previous)
++    key = previous._watchdogs.key(first)
++    previous.config.settings.watchdog_seconds = 0
++    previous.tick()
++    original_save = state.save
++
++    def fail_fault_save(records, path):
++        if path == journal and records.get(key, {}).get("fault"):
++            raise OSError("injected fault journal save failure")
++        original_save(records, path)
++
++    with monkeypatch.context() as patch:
++        patch.setattr(state, "save", fail_fault_save)
++        first.watchdog.path.write_text("60")
++        assert previous.tick()["watchdogs"][key]["fault"]
++    assert "fault" not in json.loads(journal.read_text())[key]
++    previous._journal_lock.close()
++    first.watchdog.path.write_text("0")
++
++    before = list(fake.calls)
++    restarted = start()
++    assert restarted.get_status()["watchdogs"][key]["fault"]
++    assert fake.calls == before
++    assert first.enable_path.read_text().strip() == "1"
++    assert first.id in json.loads(journal.read_text())
++    restarted._journal_lock.close()
++
++
++@pytest.mark.parametrize("emergency", [False, True])
++@pytest.mark.parametrize("raw, allowed", [
++    ("97", False), ("179", False), ("102", True), ("178", True), ("128", True),
++    ("invalid", False), ("256", False), (None, False),
++])
++def test_explicit_starting_pwm_bounds_before_acquisition(machine, monkeypatch, raw, allowed, emergency):
++    fake, start, journal = machine
++    service = start()
++    service.config.settings.watchdog_seconds = 0
++    first, second = enable(service)
++    control = next(c for c in service.config.controls if c.output_id == first.id)
++    next(c for c in service.config.controls if c.output_id == second.id).enabled = False
++    control.safety_min_percent, control.safety_max_percent = 40, 70
++    control.manual_percent = 0
++    sensor = next(iter(service.registry.temps.values()))
++    control.firmware_sensor_id, control.firmware_below = sensor.id, 30
++    sensor.path.write_text("95000" if emergency else "40000")
++    if raw is None:
++        read = hwmon._read_int
++        monkeypatch.setattr(hwmon, "_read_int", lambda path: None if path == first.path else read(path))
++    else:
++        first.path.write_text(raw)
++
++    entry = service.tick()["controls"][control.id]
++    assert entry["safety"]["state"] == ("critical" if emergency else "normal")
++    assert not fake.writes(first.watchdog.path)
++    assert not fake.writes(second.enable_path)
++    if allowed:
++        assert entry["command_accepted"]
++        assert fake.writes(first.enable_path) == [1]
++        assert fake.writes(first.path) == [178 if emergency else 102]
++        assert service.shutdown()["ok"]
++        assert first.enable_path.read_text().strip() == "2"
++        if emergency:
++            assert set(json.loads(journal.read_text())) == {"safety:" + first.id}
++        else:
++            assert not journal.exists()
++    else:
++        assert "starting PWM" in entry["error"]
++        assert not entry.get("command_accepted")
++        assert not first.acquired and not first.restore_pending
++        assert not fake.writes(first.enable_path) and not fake.writes(first.path)
++        assert first.enable_path.read_text().strip() == "2"
++        assert not journal.exists()
++
++
++@pytest.mark.parametrize("emergency", [False, True])
++def test_starting_pwm_drift_during_journaling_leaves_no_claim(machine, monkeypatch, emergency):
++    from fancontrol.daemon import state
++
++    fake, start, journal = machine
++    service = start()
++    service.config.settings.watchdog_seconds = 0
++    first, second = enable(service)
++    control = next(c for c in service.config.controls if c.output_id == first.id)
++    next(c for c in service.config.controls if c.output_id == second.id).enabled = False
++    control.safety_min_percent, control.safety_max_percent = 40, 70
++    sensor = next(iter(service.registry.temps.values()))
++    control.firmware_sensor_id, control.firmware_below = sensor.id, 30
++    sensor.path.write_text("95000" if emergency else "40000")
++    original_save = state.save
++
++    def drift_after_output_record(records, path):
++        original_save(records, path)
++        if first.id in records:
++            first.path.write_text("97")
++
++    monkeypatch.setattr(state, "save", drift_after_output_record)
++    result = service.tick()
++    entry = result["controls"][control.id]
++    assert "starting PWM 97" in entry["error"]
++    assert not fake.calls
++    assert first.enable_path.read_text().strip() == "2"
++    assert not first.acquired and not first.restore_pending
++    assert not result["ownership_errors"] and not result["safety_records"]
++    assert not journal.exists()
++
++
++def test_watchdog_write_refuses_replacement_after_timeout_read(machine, monkeypatch):
++    fake, start, _ = machine
++    service = start()
++    output, _ = enable(service)
++    watchdog = output.watchdog
++    old = watchdog.path.with_suffix(".old")
++    write = hwmon._write_int
++
++    def replace_before_watchdog_write(path, value):
++        if path == watchdog.path:
++            path.rename(old)
++            path.write_text("90")
++        return write(path, value)
++
++    monkeypatch.setattr(hwmon, "_write_int", replace_before_watchdog_write)
++    with pytest.raises(OSError, match="identity changed"):
++        watchdog.write(12, expected=0)
++    assert old.read_text() == "0"
++    assert watchdog.path.read_text() == "90"
++    assert service.shutdown()["ok"]
++
++
++@pytest.mark.parametrize("scenario", ["late-loop", "slow-read", "resume"])
++def test_renewal_requires_margin_at_submission(machine, monkeypatch, scenario):
++    fake, start, journal = machine
++    service = start()
++    first, _ = enable(service)
++    key = service._watchdogs.key(first)
++    watchdog = first.watchdog
++    service.tick()
++    fake.advance(9 if scenario == "late-loop" else 8)
++    original_write = watchdog.write
++    original_read = watchdog.read
++
++    def delayed_read():
++        configured = original_read()
++        fake.advance(3 if scenario == "resume" else 1, suspended=scenario == "resume")
++        return configured
++
++    def renewal(*args, **kwargs):
++        with monkeypatch.context() as patch:
++            patch.setattr(watchdog, "read", delayed_read)
++            return original_write(*args, **kwargs)
++
++    monkeypatch.setattr(watchdog, "write", renewal)
++    status = service.tick()["watchdogs"][key]
++    assert ("suspend/resume" if scenario == "resume" else "too close") in status["fault"]
++    assert not status["owned"] and not status["renewal_uncertain"]
++    assert fake.writes(watchdog.path) == [12]
++    assert set(json.loads(journal.read_text())) == {
++        key, *(output.id for output in service._watchdogs.devices[key].outputs)
++    }
++
++
++@pytest.mark.parametrize("delayed", ["write", "readback", "suspend"])
++def test_unverified_renewal_does_not_extend_local_deadline(machine, monkeypatch, delayed):
++    fake, start, journal = machine
++    service = start()
++    first, second = enable(service)
++    watchdog = first.watchdog
++    key = service._watchdogs.key(first)
++    service.tick()
++    lease = service._watchdogs.devices[key]
++    assert lease.deadline == 12
++    fake.advance(6)
++
++    def delayed_write(path, value):
++        accepted = fake.write(path, value)
++        if path == watchdog.path and delayed != "readback":
++            fake.advance(4, suspended=delayed == "suspend")
++        return accepted
++
++    original_read = watchdog.read
++    verification_delayed = False
++
++    def delayed_read():
++        nonlocal verification_delayed
++        value = original_read()
++        if delayed == "readback" and not verification_delayed and fake.writes(watchdog.path) == [12, 12]:
++            verification_delayed = True
++            fake.advance(4)
++        return value
++
++    monkeypatch.setattr(hwmon, "_write_int", delayed_write)
++    monkeypatch.setattr(watchdog, "read", delayed_read)
++    status = service.tick()["watchdogs"][key]
++    assert status["configured_seconds"] == 12
++    assert status["decision"] == "fault latched"
++    assert status["renewal_uncertain"] and not status["owned"]
++    assert "renewal outcome uncertain" in status["fault"]
++    assert lease.deadline == 12
++    assert fake.writes(watchdog.path) == [12, 12]
++    assert set(json.loads(journal.read_text())) == {key, first.id, second.id}
++
++    fake.advance(12)
++    assert watchdog.path.read_text() == "0"
++    assert all(output.enable_path.read_text().strip() == "2" for output in (first, second))
++    assert service.tick()["watchdogs"][key]["renewal_uncertain"]
++    assert not service.set_control_enabled(False)["ok"]
++    assert service.acknowledge_watchdog(key)["ok"]
++    assert not service.get_status()["watchdogs"][key]["renewal_uncertain"]
++    assert not journal.exists()
++
++
++def test_watchdog_status_does_not_claim_ownership_after_delay(machine):
++    fake, start, _ = machine
++    service = start()
++    first, _ = enable(service)
++    key = service._watchdogs.key(first)
++    assert service.tick()["watchdogs"][key]["owned"]
++    fake.advance(9)
++    status = service.get_status()["watchdogs"][key]
++    assert status["configured_seconds"] == 12
++    assert not status["owned"]
++    assert status["decision"] == "timing unverified"
++    assert "too close" in status["degraded"]

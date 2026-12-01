@@ -1,0 +1,7 @@
+INFO fancontrol.hw.registry: discovered 3 temperature sensors, 8 fan sensors, 8 controls
+INFO dasbus.connection: Connecting to the session bus.
+INFO dasbus.connection: Connecting to the session bus.
+INFO fancontrol.daemon.dbus_service: published org.fancontrol.Daemon on the session bus
+INFO fancontrol.daemon.service: control loop running every 1.0s
+INFO fancontrol.core.config: configuration written to /tmp/jupiter-hat-fake-1605p2e9/candidate-only/candidate.json
+INFO fancontrol.hw.hwmon: took manual control of hwmon:nct6687-class:pwm4 (was enable=2)

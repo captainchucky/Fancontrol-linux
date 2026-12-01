@@ -66,6 +66,7 @@ class NvidiaPwmOutput(PwmOutput):
     _acquired: bool = False
     _saved_policy: int | None = None
     _saved_target: int | None = None
+    _saved_identity: dict | None = field(default=None, init=False)
     _submitted_percent: int | None = field(default=None, init=False)
     _verify_on_submit: bool = field(default=False, init=False)
 
@@ -80,13 +81,14 @@ class NvidiaPwmOutput(PwmOutput):
             return None
 
     def saved_state(self) -> dict:
-        return {"policy": self._saved_policy, "target": self._saved_target}
+        return {"policy": self._saved_policy, "target": self._saved_target,
+                "identity": self._saved_identity}
 
     def adopt(self, state: dict) -> None:
         policy = state.get("policy")
         target = state.get("target")
-        if state and (
-            set(state) != {"policy", "target"}
+        if (
+            set(state) not in ({"policy", "target"}, {"policy", "target", "identity"})
             or (policy is not None and (
                 type(policy) is not int
                 or policy not in (NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW, NVML_FAN_POLICY_MANUAL)
@@ -96,6 +98,15 @@ class NvidiaPwmOutput(PwmOutput):
             or (policy != NVML_FAN_POLICY_MANUAL and target is not None)
         ):
             raise OSError(f"invalid NVIDIA recovery record for {self.id}")
+        identity = self.safety_identity()
+        if "identity" in state:
+            matches = state["identity"] == identity
+        else:
+            # Older records carry the UUID and fan index in the journal key.
+            matches = self.id == f"nvidia:{sanitize(identity['uuid'])}:pwm{identity['fan']}"
+        if not matches:
+            raise OSError(f"NVIDIA recovery identity does not match {self.id}")
+        self._saved_identity = identity
         self._saved_policy, self._saved_target = policy, target
         self._acquired = self._restore_pending = True
 
@@ -112,6 +123,7 @@ class NvidiaPwmOutput(PwmOutput):
             raise OSError(f"{self.id} has an incomplete restoration")
         if self._acquired:
             return
+        identity = self.safety_identity()
         try:
             policy = self._read_policy()
             target = None
@@ -123,12 +135,16 @@ class NvidiaPwmOutput(PwmOutput):
                 raise OSError(f"unrecognized NVIDIA fan policy for {self.id}: {policy}")
         except NvmlError as exc:
             raise OSError(f"cannot read original fan settings on {self.id}: {exc}") from exc
+        if self.safety_identity() != identity:
+            raise OSError(f"NVIDIA GPU or fan identity changed while reading settings for {self.id}")
         self._saved_policy, self._saved_target = policy, target
+        self._saved_identity = identity
         self._before_acquire()
         self._acquired = True
         self._verify_on_submit = True
         # A speed command can enter manual mode on drivers without the policy
         # setter. Verify that transition after the first accepted speed.
+        self._verify_saved_identity()
         try:
             self.nvml.set_fan_control_policy(
                 self.handle, self.fan_index, NVML_FAN_POLICY_MANUAL
@@ -136,6 +152,7 @@ class NvidiaPwmOutput(PwmOutput):
         except NvmlError as exc:
             log.debug("%s: fan control policy not set: %s", self.id, exc)
         else:
+            self._verify_saved_identity()
             if policy is not None:
                 self._verify_manual_policy()
 
@@ -145,6 +162,7 @@ class NvidiaPwmOutput(PwmOutput):
             policy = self._read_policy()
         except NvmlError as exc:
             raise OSError(f"cannot verify manual NVIDIA fan policy for {self.id}: {exc}") from exc
+        self._verify_saved_identity()
         if policy == NVML_FAN_POLICY_MANUAL:
             log.debug("%s: verified manual NVIDIA fan policy", self.id)
         elif policy is None and self._saved_policy is None:
@@ -159,21 +177,23 @@ class NvidiaPwmOutput(PwmOutput):
             return
         self._restore_pending = True
         try:
+            self._verify_saved_identity()
             current = self._read_policy()
             if self._saved_target is not None:
                 if (current != NVML_FAN_POLICY_MANUAL
                         or self.nvml.fan_target_percent(self.handle, self.fan_index) != self._saved_target):
+                    self._verify_saved_identity()
                     self.nvml.set_fan_percent(self.handle, self.fan_index, self._saved_target)
                 if (self._read_policy() != NVML_FAN_POLICY_MANUAL
                         or self.nvml.fan_target_percent(self.handle, self.fan_index) != self._saved_target):
                     raise OSError(f"cannot verify original NVIDIA fan target for {self.id}")
             elif current != NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW:
+                self._verify_saved_identity()
                 self.nvml.set_fan_default(self.handle, self.fan_index)
                 after = self._read_policy()
-                if after != NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW and (
-                    self._saved_policy is not None or after is not None
-                ):
+                if after != NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW:
                     raise OSError(f"cannot verify automatic NVIDIA fan policy for {self.id}")
+            self._verify_saved_identity()
         except NvmlError as exc:
             raise OSError(f"cannot restore NVIDIA fan settings on {self.id}: {exc}") from exc
         self._after_restore()
@@ -186,6 +206,7 @@ class NvidiaPwmOutput(PwmOutput):
         self.acquire()
 
         value = int(round(max(0.0, min(100.0, percent))))
+        self._verify_saved_identity()
         try:
             self.nvml.set_fan_percent(self.handle, self.fan_index, value)
         except NvmlError as exc:
@@ -200,26 +221,40 @@ class NvidiaPwmOutput(PwmOutput):
                 log.warning("%s: %s", self.id, self.refusal)
                 raise OSError(self.refusal) from exc
             raise OSError(str(exc)) from exc
+        self._verify_saved_identity()
         self._submitted_percent = value
         if self._verify_on_submit:
             self._verify_manual_policy()
 
+    def _verify_saved_identity(self) -> None:
+        try:
+            if self.safety_identity() != self._saved_identity:
+                raise OSError(f"NVIDIA GPU or fan identity changed for {self.id}")
+        except OSError:
+            self._restore_pending = True
+            raise
+
     def safety_identity(self) -> dict:
         try:
             uuid = self.nvml.device_uuid(self.handle)
-            if uuid != self.device.details.get("uuid") or not 0 <= self.fan_index < self.nvml.num_fans(self.handle):
+            if (not isinstance(uuid, str) or not uuid or uuid != self.device.details.get("uuid")
+                    or not 0 <= self.fan_index < self.nvml.num_fans(self.handle)):
                 raise OSError("NVIDIA GPU UUID or fan registration changed")
         except NvmlError as exc:
             raise OSError(f"cannot verify NVIDIA GPU and fan identity: {exc}") from exc
         return {"backend": "nvidia", "uuid": uuid, "fan": self.fan_index}
 
     def verify_safety_firmware(self, saved: dict | None) -> None:
+        identity = self.safety_identity()
         try:
             if self._read_policy() != NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW:
                 raise OSError("automatic NVIDIA fan policy could not be verified")
         except NvmlError as exc:
             raise OSError(str(exc)) from exc
-        if saved is not None and (type(saved.get("policy")) is not int
+        if self.safety_identity() != identity:
+            raise OSError("NVIDIA GPU or fan identity changed while verifying automatic policy")
+        if saved is not None and ("identity" in saved and saved["identity"] != identity
+                                  or type(saved.get("policy")) is not int
                                   or saved["policy"] != NVML_FAN_POLICY_TEMPERATURE_CONTINUOUS_SW
                                   or "target" not in saved or saved["target"] is not None):
             raise OSError("saved NVIDIA fan policy was not verifiably automatic")

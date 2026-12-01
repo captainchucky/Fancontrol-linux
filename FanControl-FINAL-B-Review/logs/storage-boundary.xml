@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.104" timestamp="2026-11-29T22:29:54.352468+00:00" hostname="Jupiter"><testcase classname="FanControl-FINAL-B-Review.probes.test_complete_storage_loss" name="test_all_fault_writes_fail_and_storage_recovers_before_restart" time="0.010"><failure message="AssertionError: ('', 2, '2', False)&#10;assert ('')">machine = (&lt;tests.test_watchdog.FakeWatchdogs object at 0x7fc73f3e9d30&gt;, &lt;function machine.&lt;locals&gt;.start at 0x7fc73f564300&gt;, PosixPath('/tmp/tmp.6l65vYYgsu/tmp/pytest-of-stuart/pytest-0/test_all_fault_writes_fail_and0/acquired.json'))
+monkeypatch = &lt;_pytest.monkeypatch.MonkeyPatch object at 0x7fc73ffb08a0&gt;
+
+    def test_all_fault_writes_fail_and_storage_recovers_before_restart(machine, monkeypatch):
+        fake, start, journal = machine
+        previous = start()
+        first, _ = enable(previous)
+        previous.config.settings.watchdog_seconds = 0
+        previous.tick()
+        key = previous._watchdogs.key(first)
+        original = journal.read_bytes()
+        acceptance = previous._acceptance_path.read_bytes()
+    
+        def unavailable(*_args, **_kwargs):
+            raise OSError("injected total storage outage")
+    
+        with monkeypatch.context() as patch:
+            patch.setattr(state, "save", unavailable)
+            patch.setattr(config_module, "save_acceptance", unavailable)
+            first.watchdog.path.write_text("60")
+            assert previous.tick()["watchdogs"][key]["fault_persistence"] == "unavailable"
+        assert journal.read_bytes() == original
+        assert previous._acceptance_path.read_bytes() == acceptance
+        previous._journal_lock.close()
+        first.watchdog.path.write_text("0")
+    
+        before = len(fake.calls)
+        restarted = start()
+        status = restarted.get_status()
+        assert status["configuration"]["reconciliation_required"]
+        assert not restarted.config.settings.control_enabled
+        observed = (status["watchdogs"][key]["fault"], len(fake.calls) - before,
+                    first.enable_path.read_text().strip(), journal.exists())
+&gt;       assert observed[0] and observed[1:] == (0, "1", True), observed
+E       AssertionError: ('', 2, '2', False)
+E       assert ('')
+
+FanControl-FINAL-B-Review/probes/test_complete_storage_loss.py:41: AssertionError</failure></testcase></testsuite></testsuites>

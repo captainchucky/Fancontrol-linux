@@ -651,7 +651,9 @@ class MainWindow(QMainWindow):
         result = self.proxy.set_control_enabled(enabled)
         if not result.get("ok"):
             QMessageBox.warning(self, tr("Fan Control"), result.get("error", tr("failed")))
-            self._set_master(not enabled)
+            actual = result.get("control_enabled", not enabled)
+            self.config.settings.control_enabled = actual
+            self._set_master(actual)
             return
         self.config.settings.control_enabled = enabled
         self._set_master(enabled)

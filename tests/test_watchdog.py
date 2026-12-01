@@ -5,7 +5,6 @@ import json
 import pytest
 
 from fancontrol.core.models import GraphCurve, CurvePoint
-from fancontrol.daemon.service import FanControlService
 from fancontrol.hw import hwmon
 from fancontrol.hw.registry import HardwareRegistry
 from fancontrol.hw.simulator import Chip, Simulator, Zone
@@ -66,7 +65,7 @@ class FakeWatchdogs:
 
 
 @pytest.fixture
-def machine(tmp_path, monkeypatch):
+def machine(service_factory, tmp_path, monkeypatch):
     simulator = Simulator(tmp_path / "hwmon")
     simulator.chips = [
         Chip(dirname=f"hwmon{i}", name=name, zones=[Zone("first"), Zone("second")])
@@ -85,7 +84,7 @@ def machine(tmp_path, monkeypatch):
 
     def start():
         registry = HardwareRegistry(backends=[hwmon.HwmonBackend(root=simulator.root)])
-        service = FanControlService(config_path=config, registry=registry)
+        service = service_factory(config_path=config, registry=registry)
         service._watchdogs.clock = lambda: fake.now
         service._watchdogs.boot_clock = lambda: fake.now + fake.asleep
         service.start()
@@ -579,6 +578,58 @@ def test_foreign_watchdog_found_during_opt_out_remains_latched_after_restart(mac
     assert fake.calls == calls
 
 
+def test_zero_lease_restart_reports_partial_handback_and_keeps_recovery_records(machine):
+    fake, start, journal = machine
+    previous = start()
+    first, second = enable(previous)
+    key = previous._watchdogs.key(first)
+    previous.config.settings.watchdog_seconds = 0
+    previous.tick()
+    previous._journal_lock.close()
+
+    fake.failed_paths.add(first.enable_path)
+    service = start()
+    assert first.enable_path.read_text().strip() == "1"
+    assert second.enable_path.read_text().strip() == "2"
+    assert set(json.loads(journal.read_text())) == {key, first.id}
+    assert "cannot restore" in service.get_status()["ownership_errors"][first.id]
+    assert not service.shutdown()["ok"]
+    assert set(json.loads(journal.read_text())) == {key, first.id}
+    assert not fake.writes(first.watchdog.path)
+
+    fake.failed_paths.clear()
+    assert service.shutdown()["ok"]
+    assert first.enable_path.read_text().strip() == "2"
+    assert not journal.exists()
+    assert not fake.writes(first.watchdog.path)
+
+
+@pytest.mark.parametrize("obstruction", ["foreign", "registration", "watchdog-registration"])
+def test_zero_lease_restart_refuses_unverified_device(machine, obstruction):
+    fake, start, journal = machine
+    previous = start()
+    first, _ = enable(previous)
+    key = previous._watchdogs.key(first)
+    previous.config.settings.watchdog_seconds = 0
+    previous.tick()
+    previous._journal_lock.close()
+
+    if obstruction == "foreign":
+        first.watchdog.path.write_text("60")
+    else:
+        replaced = first.path if obstruction == "registration" else first.watchdog.path
+        replaced.rename(replaced.with_suffix(".old"))
+        replaced.write_text("0")
+    calls = list(fake.calls)
+    service = start()
+    assert fake.calls == calls
+    assert service.get_status()["watchdogs"][key]["fault"]
+    records = json.loads(journal.read_text())
+    assert first.id in records
+    assert records[key]["fault"]
+    service._journal_lock.close()
+
+
 def test_watchdog_renews_during_measured_progress_but_stuck_pwm_loses_protection(machine, monkeypatch):
     fake, start, journal = machine
     service = start()
@@ -778,3 +829,445 @@ def test_emergency_rpm_grace_prevents_immediate_mechanical_stall(machine):
         status = service.tick()
         assert not status["controls"][control.id]["stalled"]
         assert not status["watchdogs"][service._watchdogs.key(first)]["fault"]
+
+
+def test_zero_lease_fault_save_failure_keeps_restart_latched(machine, monkeypatch):
+    from fancontrol.daemon import state
+
+    fake, start, journal = machine
+    previous = start()
+    first, _ = enable(previous)
+    key = previous._watchdogs.key(first)
+    previous.config.settings.watchdog_seconds = 0
+    previous.tick()
+    original_save = state.save
+
+    def fail_fault_save(records, path):
+        if path == journal and records.get(key, {}).get("fault"):
+            raise OSError("injected fault journal save failure")
+        original_save(records, path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "save", fail_fault_save)
+        first.watchdog.path.write_text("60")
+        assert previous.tick()["watchdogs"][key]["fault"]
+    assert "fault" not in json.loads(journal.read_text())[key]
+    previous._journal_lock.close()
+    first.watchdog.path.write_text("0")
+
+    before = list(fake.calls)
+    restarted = start()
+    assert restarted.get_status()["watchdogs"][key]["fault"]
+    assert fake.calls == before
+    assert first.enable_path.read_text().strip() == "1"
+    assert first.id in json.loads(journal.read_text())
+    restarted._journal_lock.close()
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+@pytest.mark.parametrize("raw, allowed", [
+    ("97", False), ("179", False), ("102", True), ("178", True), ("128", True),
+    ("invalid", False), ("256", False), (None, False),
+])
+def test_explicit_starting_pwm_bounds_before_acquisition(machine, monkeypatch, raw, allowed, emergency):
+    fake, start, journal = machine
+    service = start()
+    service.config.settings.watchdog_seconds = 0
+    first, second = enable(service)
+    control = next(c for c in service.config.controls if c.output_id == first.id)
+    next(c for c in service.config.controls if c.output_id == second.id).enabled = False
+    control.safety_min_percent, control.safety_max_percent = 40, 70
+    control.manual_percent = 0
+    sensor = next(iter(service.registry.temps.values()))
+    control.firmware_sensor_id, control.firmware_below = sensor.id, 30
+    sensor.path.write_text("95000" if emergency else "40000")
+    if raw is None:
+        read = hwmon._read_int
+        monkeypatch.setattr(hwmon, "_read_int", lambda path: None if path == first.path else read(path))
+    else:
+        first.path.write_text(raw)
+
+    entry = service.tick()["controls"][control.id]
+    assert entry["safety"]["state"] == ("critical" if emergency else "normal")
+    assert not fake.writes(first.watchdog.path)
+    assert not fake.writes(second.enable_path)
+    if allowed:
+        assert entry["command_accepted"]
+        assert fake.writes(first.enable_path) == [1]
+        assert fake.writes(first.path) == [178 if emergency else 102]
+        assert service.shutdown()["ok"]
+        assert first.enable_path.read_text().strip() == "2"
+        if emergency:
+            assert set(json.loads(journal.read_text())) == {"safety:" + first.id}
+        else:
+            assert not journal.exists()
+    else:
+        assert "starting PWM" in entry["error"]
+        assert not entry.get("command_accepted")
+        assert not first.acquired and not first.restore_pending
+        assert not fake.writes(first.enable_path) and not fake.writes(first.path)
+        assert first.enable_path.read_text().strip() == "2"
+        assert not journal.exists()
+
+
+@pytest.mark.parametrize("emergency", [False, True])
+def test_starting_pwm_drift_during_journaling_leaves_no_claim(machine, monkeypatch, emergency):
+    from fancontrol.daemon import state
+
+    fake, start, journal = machine
+    service = start()
+    service.config.settings.watchdog_seconds = 0
+    first, second = enable(service)
+    control = next(c for c in service.config.controls if c.output_id == first.id)
+    next(c for c in service.config.controls if c.output_id == second.id).enabled = False
+    control.safety_min_percent, control.safety_max_percent = 40, 70
+    sensor = next(iter(service.registry.temps.values()))
+    control.firmware_sensor_id, control.firmware_below = sensor.id, 30
+    sensor.path.write_text("95000" if emergency else "40000")
+    original_save = state.save
+
+    def drift_after_output_record(records, path):
+        original_save(records, path)
+        if first.id in records:
+            first.path.write_text("97")
+
+    monkeypatch.setattr(state, "save", drift_after_output_record)
+    result = service.tick()
+    entry = result["controls"][control.id]
+    assert "starting PWM 97" in entry["error"]
+    assert not fake.calls
+    assert first.enable_path.read_text().strip() == "2"
+    assert not first.acquired and not first.restore_pending
+    assert not result["ownership_errors"] and not result["safety_records"]
+    assert not journal.exists()
+
+
+def test_watchdog_write_refuses_replacement_after_timeout_read(machine, monkeypatch):
+    fake, start, _ = machine
+    service = start()
+    output, _ = enable(service)
+    watchdog = output.watchdog
+    old = watchdog.path.with_suffix(".old")
+    write = hwmon._write_int
+
+    def replace_before_watchdog_write(path, value):
+        if path == watchdog.path:
+            path.rename(old)
+            path.write_text("90")
+        return write(path, value)
+
+    monkeypatch.setattr(hwmon, "_write_int", replace_before_watchdog_write)
+    with pytest.raises(OSError, match="identity changed"):
+        watchdog.write(12, expected=0)
+    assert old.read_text() == "0"
+    assert watchdog.path.read_text() == "90"
+    assert service.shutdown()["ok"]
+
+
+@pytest.mark.parametrize("scenario", ["late-loop", "slow-read", "resume"])
+def test_renewal_requires_margin_at_submission(machine, monkeypatch, scenario):
+    fake, start, journal = machine
+    service = start()
+    first, _ = enable(service)
+    key = service._watchdogs.key(first)
+    watchdog = first.watchdog
+    service.tick()
+    fake.advance(9 if scenario == "late-loop" else 8)
+    original_write = watchdog.write
+    original_read = watchdog.read
+
+    def delayed_read():
+        configured = original_read()
+        fake.advance(3 if scenario == "resume" else 1, suspended=scenario == "resume")
+        return configured
+
+    def renewal(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(watchdog, "read", delayed_read)
+            return original_write(*args, **kwargs)
+
+    monkeypatch.setattr(watchdog, "write", renewal)
+    status = service.tick()["watchdogs"][key]
+    assert ("suspend/resume" if scenario == "resume" else "too close") in status["fault"]
+    assert not status["owned"] and not status["renewal_uncertain"]
+    assert fake.writes(watchdog.path) == [12]
+    assert set(json.loads(journal.read_text())) == {
+        key, *(output.id for output in service._watchdogs.devices[key].outputs)
+    }
+
+
+@pytest.mark.parametrize("delayed", ["write", "readback", "suspend"])
+def test_unverified_renewal_does_not_extend_local_deadline(machine, monkeypatch, delayed):
+    fake, start, journal = machine
+    service = start()
+    first, second = enable(service)
+    watchdog = first.watchdog
+    key = service._watchdogs.key(first)
+    service.tick()
+    lease = service._watchdogs.devices[key]
+    assert lease.deadline == 12
+    fake.advance(6)
+
+    def delayed_write(path, value):
+        accepted = fake.write(path, value)
+        if path == watchdog.path and delayed != "readback":
+            fake.advance(4, suspended=delayed == "suspend")
+        return accepted
+
+    original_read = watchdog.read
+    verification_delayed = False
+
+    def delayed_read():
+        nonlocal verification_delayed
+        value = original_read()
+        if delayed == "readback" and not verification_delayed and fake.writes(watchdog.path) == [12, 12]:
+            verification_delayed = True
+            fake.advance(4)
+        return value
+
+    monkeypatch.setattr(hwmon, "_write_int", delayed_write)
+    monkeypatch.setattr(watchdog, "read", delayed_read)
+    status = service.tick()["watchdogs"][key]
+    assert status["configured_seconds"] == 12
+    assert status["decision"] == "fault latched"
+    assert status["renewal_uncertain"] and not status["owned"]
+    assert "renewal outcome uncertain" in status["fault"]
+    assert lease.deadline == 12
+    assert fake.writes(watchdog.path) == [12, 12]
+    assert set(json.loads(journal.read_text())) == {key, first.id, second.id}
+
+    fake.advance(12)
+    assert watchdog.path.read_text() == "0"
+    assert all(output.enable_path.read_text().strip() == "2" for output in (first, second))
+    assert service.tick()["watchdogs"][key]["renewal_uncertain"]
+    assert not service.set_control_enabled(False)["ok"]
+    assert service.acknowledge_watchdog(key)["ok"]
+    assert not service.get_status()["watchdogs"][key]["renewal_uncertain"]
+    assert not journal.exists()
+
+
+def test_watchdog_status_does_not_claim_ownership_after_delay(machine):
+    fake, start, _ = machine
+    service = start()
+    first, _ = enable(service)
+    key = service._watchdogs.key(first)
+    assert service.tick()["watchdogs"][key]["owned"]
+    fake.advance(9)
+    status = service.get_status()["watchdogs"][key]
+    assert status["configured_seconds"] == 12
+    assert not status["owned"]
+    assert status["decision"] == "timing unverified"
+    assert "too close" in status["degraded"]
+
+
+@pytest.mark.parametrize("rpm, allow_stop, demand, expected, renew", [
+    (900, False, 40, "rotating", True),
+    (0, False, 40, "zero", False),
+    (0, False, 0, "zero", False),
+    (0, True, 0, "permitted-stop", True),
+    (None, True, 0, "unavailable", False),
+    (-1, False, 40, "invalid", False),
+    (float("inf"), False, 40, "invalid", False),
+    (float("nan"), False, 40, "invalid", False),
+])
+def test_watchdog_requires_current_rotation_or_permitted_stop(
+    machine, monkeypatch, rpm, allow_stop, demand, expected, renew,
+):
+    fake, start, journal = machine
+    service = start()
+    first, _ = enable(service)
+    control = next(c for c in service.config.controls if c.output_id == first.id)
+    control.allow_stop, control.manual_percent = allow_stop, demand
+    fan = service.registry.fans[control.fan_sensor_id]
+    monkeypatch.setattr(fan, "read", lambda: rpm)
+    service.tick()
+    fake.advance(6)
+    status = service.tick()
+    watchdog = status["watchdogs"][service._watchdogs.key(first)]
+    assert watchdog["rpm_feedback"][first.id]["state"] == expected
+    assert fake.writes(first.watchdog.path) == ([12, 12] if renew else [12])
+    assert watchdog["decision"] == ("renewed" if renew else "withheld")
+    if not renew:
+        assert "tachometer feedback" in watchdog["degraded"]
+    assert first.id in json.loads(journal.read_text())
+
+
+def test_watchdog_distinguishes_acceleration_from_verified_rotation(machine):
+    fake, start, _ = machine
+    service = start()
+    first, _ = enable(service)
+    control = next(c for c in service.config.controls if c.output_id == first.id)
+    control.allow_stop, control.manual_percent = True, 0
+    fan = service.registry.fans[control.fan_sensor_id]
+    fan.path.write_text("0")
+    service.tick()
+    control.manual_percent = 60
+    fake.advance(6)
+    status = service.tick()
+    assert status["controls"][control.id]["command_accepted"]
+    assert not status["controls"][control.id]["stalled"]
+    assert fake.writes(first.watchdog.path) == [12]
+    fan.path.write_text("300")
+    fake.advance(1)
+    status = service.tick()
+    assert status["watchdogs"][service._watchdogs.key(first)]["rpm_feedback"][first.id]["state"] == "rotating"
+    assert fake.writes(first.watchdog.path) == [12, 12]
+
+
+def test_emergency_stall_withholds_renewal_and_requires_verified_recovery(machine):
+    fake, start, journal = machine
+    service = start()
+    first, second = enable(service)
+    control = next(c for c in service.config.controls if c.output_id == first.id)
+    sensor = next(iter(service.registry.temps.values()))
+    control.firmware_sensor_id, control.firmware_below = sensor.id, 30
+    control.allow_stop = True
+    service.registry.fans[control.fan_sensor_id].path.write_text("0")
+    sensor.path.write_text("95000")
+    key = service._watchdogs.key(first)
+    service.tick()
+    for tick in range(1, 8):
+        fake.advance(1)
+        status = service.tick()
+        entry = status["controls"][control.id]
+        if tick == 1:
+            assert entry["safety"]["accepted"]
+            assert not entry["stalled"]
+        if tick == 6:
+            assert status["watchdogs"][key]["decision"] == "withheld"
+    assert status["controls"][control.id]["stalled"]
+    assert status["watchdogs"][key]["fault"]
+    assert fake.writes(first.watchdog.path) == [12]
+    assert {first.id, second.id, key} <= json.loads(journal.read_text()).keys()
+    fake.advance(6)
+    assert first.watchdog.path.read_text() == "0"
+    assert all(o.enable_path.read_text().strip() == "2" for o in (first, second))
+    assert not service.set_control_enabled(False)["ok"]
+    assert service.acknowledge_watchdog(key)["ok"]
+    assert not journal.exists()
+
+
+@pytest.mark.parametrize("phase", ["iteration", "before-write", "after-write"])
+def test_stale_tachometer_is_rechecked_at_watchdog_timing_boundaries(machine, monkeypatch, phase):
+    fake, start, journal = machine
+    service = start()
+    first, _ = enable(service)
+    control = next(c for c in service.config.controls if c.output_id == first.id)
+    fan = service.registry.fans[control.fan_sensor_id]
+    service.config.settings.settling_overrides[first.id] = {"feedback_timeout_seconds": 1}
+    service.engine.configure_outputs()
+    watchdog = first.watchdog
+    key = service._watchdogs.key(first)
+    service.tick()
+    fake.advance(6)
+    read = fan.read
+
+    def delayed_fan():
+        value = read()
+        fake.advance(1 if phase == "iteration" else 0.6)
+        return value
+
+    monkeypatch.setattr(fan, "read", delayed_fan)
+    if phase == "before-write":
+        write = watchdog.write
+        read_watchdog = watchdog.read
+
+        def delayed_timeout_read():
+            value = read_watchdog()
+            fake.advance(0.5)
+            return value
+
+        def slow_prepare(*args, **kwargs):
+            with monkeypatch.context() as patch:
+                patch.setattr(watchdog, "read", delayed_timeout_read)
+                return write(*args, **kwargs)
+
+        monkeypatch.setattr(watchdog, "write", slow_prepare)
+    elif phase == "after-write":
+        def slow_write(path, value):
+            accepted = fake.write(path, value)
+            if path == watchdog.path:
+                fake.advance(0.5)
+            return accepted
+
+        monkeypatch.setattr(hwmon, "_write_int", slow_write)
+    status = service.tick()["watchdogs"][key]
+    assert status["rpm_feedback"][first.id]["state"] == "stale"
+    assert status["renewal_uncertain"] == (phase == "after-write")
+    assert fake.writes(watchdog.path) == ([12, 12] if phase == "after-write" else [12])
+    assert "tachometer feedback stale" in (status["fault"] or status["degraded"])
+    assert service._watchdogs.devices[key].deadline == 12
+    assert first.id in json.loads(journal.read_text())
+
+
+@pytest.mark.parametrize("interlock_available", [True, False])
+def test_zero_lease_fault_requires_verified_operator_reconciliation(
+    machine, monkeypatch, interlock_available,
+):
+    from fancontrol.core import config as config_module
+    from fancontrol.daemon import state
+
+    fake, start, journal = machine
+    previous = start()
+    first, second = enable(previous)
+    previous.config.settings.watchdog_seconds = 0
+    previous.tick()
+    key = previous._watchdogs.key(first)
+    ownership = journal.read_bytes()
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError("injected storage failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "save", unavailable)
+        if not interlock_available:
+            patch.setattr(config_module, "save_acceptance", unavailable)
+        first.watchdog.path.write_text("60")
+        status = previous.tick()["watchdogs"][key]
+        assert status["fault_persistence"] == (
+            "configuration-interlock" if interlock_available else "unavailable"
+        )
+        assert journal.read_bytes() == ownership
+        previous._journal_lock.close()
+        first.watchdog.path.write_text("0")
+        calls = list(fake.calls)
+        restarted = start()
+        assert restarted.get_status()["watchdogs"][key]["fault"]
+        assert fake.calls == calls
+        assert not restarted.acknowledge_watchdog(key)["ok"]
+        for output in (first, second):
+            output.enable_path.write_text("2")
+        assert not restarted.acknowledge_watchdog(key)["ok"]
+        assert journal.read_bytes() == ownership
+
+    assert restarted.acknowledge_watchdog(key)["ok"]
+    assert not journal.exists()
+    assert not restarted.get_status()["ownership_errors"]
+    assert restarted.save_config()["persisted"]
+    assert restarted.set_control_enabled(True)["persisted"]
+    restarted.config.settings.watchdog_seconds = 0
+    enable(restarted)
+    assert restarted.tick()["watchdogs"][key]["fault"] == ""
+
+
+@pytest.mark.parametrize("damage", ["missing", "invalid"])
+def test_zero_lease_restart_requires_readable_configuration_interlock(machine, damage):
+    fake, start, journal = machine
+    service = start()
+    first, _ = enable(service)
+    service.config.settings.watchdog_seconds = 0
+    service.tick()
+    key = service._watchdogs.key(first)
+    before = journal.read_bytes()
+    service._journal_lock.close()
+    if damage == "missing":
+        service._acceptance_path.unlink()
+    else:
+        service._acceptance_path.write_text("invalid")
+
+    writes = list(fake.calls)
+    restarted = start()
+    assert restarted.get_status()["watchdogs"][key]["fault"]
+    assert restarted.get_status()["configuration"]["reconciliation_required"]
+    assert fake.calls == writes
+    assert journal.read_bytes() == before

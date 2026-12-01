@@ -1,0 +1,496 @@
+--- a/fancontrol/core/config.py
++++ b/fancontrol/core/config.py
+@@ -69,7 +69,7 @@
+     log.info("configuration written to %s", path)
+ 
+ 
+-def load_acceptance(path: Path) -> tuple[Config, bool] | None:
++def load_acceptance(path: Path) -> tuple[Config, bool, dict] | None:
+     try:
+         raw = json.loads(path.read_text())
+     except FileNotFoundError:
+@@ -79,12 +79,20 @@
+     config = Config.from_dict(raw["config"])
+     if validate(config):
+         raise ValueError("invalid accepted configuration")
+-    return config, raw["session_open"]
++    recovery_faults = raw.get("recovery_faults", {})
++    if not isinstance(recovery_faults, dict) or any(
++        not isinstance(item, dict) or not isinstance(item.get("journal"), str)
++        or not isinstance(item.get("marker"), dict) or not isinstance(item.get("fault"), str)
++        for item in recovery_faults.values()
++    ):
++        raise ValueError("invalid configuration recovery fault record")
++    return config, raw["session_open"], recovery_faults
+ 
+ 
+-def save_acceptance(path: Path, config: Config, *, session_open: bool) -> None:
++def save_acceptance(path: Path, config: Config, *, session_open: bool, recovery_faults: dict) -> None:
+     path.parent.mkdir(parents=True, exist_ok=True)
+-    _write_json(path, {"version": 1, "session_open": session_open, "config": config.to_dict()})
++    _write_json(path, {"version": 1, "session_open": session_open, "config": config.to_dict(),
++                       "recovery_faults": recovery_faults})
+ 
+ 
+ def _write_json(path: Path, data: dict) -> None:
+--- a/fancontrol/daemon/service.py
++++ b/fancontrol/daemon/service.py
+@@ -62,6 +62,7 @@
+         self._reconciliation_required = ""
+         self._configuration_error = ""
+         self._last_rejection = ""
++        self._interlock_faults: dict = {}
+         self.registry = registry if registry is not None else HardwareRegistry()
+         self.config = Config()
+         self.engine: ControlEngine | None = None
+@@ -85,7 +86,8 @@
+         #: Outputs recorded as held, so the file is only rewritten on a change.
+         self._held: dict[str, Any] = {}
+         self._recovery_errors: dict[str, str] = {}
+-        self._watchdogs = Watchdogs(lambda: self._held, self._save_held, self._save_fault_backup)
++        self._watchdogs = Watchdogs(lambda: self._held, self._save_held, self._save_fault_backup,
++                                    self._save_interlock_fault)
+         self._state_path = state.state_path(
+             self.config_path.with_name(f"{self.config_path.name}.acquired.json")
+             if session or os.geteuid() != 0 else state.DEFAULT_PATH
+@@ -137,7 +139,7 @@
+         try:
+             record = None if self._read_only else config_module.load_acceptance(self._acceptance_path)
+             if record is not None:
+-                self._accepted_config, session_open = record
++                self._accepted_config, session_open, self._interlock_faults = record
+             if self.config_path.exists():
+                 on_disk = config_module.load(self.config_path)
+                 if validate(on_disk):
+@@ -166,7 +168,8 @@
+ 
+     def _record_accepted_config(self, config: Config) -> None:
+         if not self._read_only:
+-            config_module.save_acceptance(self._acceptance_path, config, session_open=True)
++            config_module.save_acceptance(self._acceptance_path, config, session_open=True,
++                                          recovery_faults=self._interlock_faults)
+         self._accepted_config = Config.from_dict(config.to_dict())
+ 
+     def _persist_configuration(self, config: Config) -> None:
+@@ -185,6 +188,7 @@
+         self._watchdogs.bind(self.registry.controls.values(), recover_zero=True)
+         for output in self.registry.controls.values():
+             output.track_ownership(self._record_acquisition, self._record_restoration)
++        verified_zero = set()
+         for output_id, saved in list(self._held.items()):
+             if (output_id.startswith((PREFIX, SAFETY_PREFIX)) or SAFETY_PREFIX + output_id in self._held
+                     or self._watchdogs.blocked_output(output_id)):
+@@ -194,6 +198,17 @@
+             if (isinstance(watchdog_key, str) and watchdog_key in self._held
+                     and not self._watchdogs.can_replay_zero(output, watchdog_key)):
+                 continue
++            if (isinstance(watchdog_key, str) and watchdog_key in self._held
++                    and watchdog_key not in verified_zero):
++                try:
++                    # A zero-lease replay is unsafe if its recovery evidence cannot be made durable.
++                    state.save(self._held, self._state_path)
++                except OSError as exc:
++                    self._watchdogs.fault(watchdog_key, f"cannot verify durable zero-lease recovery: {exc}",
++                                          persist_zero=True)
++                    self._recovery_errors[output_id] = str(exc)
++                    continue
++                verified_zero.add(watchdog_key)
+             try:
+                 if output is None:
+                     raise OSError("output is missing")
+@@ -227,12 +242,45 @@
+             marker = held.get(key)
+             if isinstance(marker, dict) and "fault" not in marker and marker == backup.get("marker"):
+                 held[key] = {**marker, "fault": backup["fault"]}
++        try:
++            acceptance = config_module.load_acceptance(self._acceptance_path)
++            if acceptance is None:
++                raise ValueError("configuration interlock is missing")
++        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
++            reason = f"configuration interlock unavailable during zero-lease recovery: {exc}"
++            log.error("%s", reason)
++            for key, marker in held.items():
++                if key.startswith(PREFIX) and self._watchdogs.is_zero_marker(marker) and "fault" not in marker:
++                    held[key] = {**marker, "fault": reason}
++        else:
++            self._interlock_faults = acceptance[2]
++            for key, backup in self._interlock_faults.items():
++                marker = held.get(key)
++                if (backup["journal"] == str(self._state_path.absolute())
++                        and marker == backup["marker"] and "fault" not in marker):
++                    held[key] = {**marker, "fault": backup["fault"]}
+         return held
+ 
+     def _save_fault_backup(self, key: str, marker: dict, reason: str) -> None:
+         backups = state.load(self._fault_backup_path)
+         state.save({**backups, key: {"marker": marker, "fault": reason}}, self._fault_backup_path)
+ 
++    def _save_interlock_fault(self, key: str, marker: dict, reason: str) -> None:
++        # Keep the fault latched in memory even if all durable destinations fail.
++        self._held[key] = {**marker, "fault": reason}
++        self._interlock_faults[key] = {
++            "journal": str(self._state_path.absolute()), "marker": marker, "fault": reason,
++        }
++        try:
++            record = config_module.load_acceptance(self._acceptance_path)
++        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
++            raise OSError(f"cannot read configuration interlock: {exc}") from exc
++        if record is None:
++            raise OSError("configuration interlock is missing")
++        accepted, _, existing = record
++        config_module.save_acceptance(self._acceptance_path, accepted, session_open=True,
++                                      recovery_faults={**existing, **self._interlock_faults})
++
+     def _prepare_safety(self, output: PwmOutput) -> None:
+         if self._read_only:
+             raise OSError("dry run: hardware writes are disabled")
+@@ -425,7 +473,8 @@
+                         and not self._reconciliation_required
+                         and self.config == self._accepted_config == self._persisted_config):
+                     try:
+-                        config_module.save_acceptance(self._acceptance_path, self.config, session_open=False)
++                        config_module.save_acceptance(self._acceptance_path, self.config, session_open=False,
++                                                      recovery_faults=self._interlock_faults)
+                     except OSError as exc:
+                         self._configuration_error = str(exc)
+                         result = fail(f"firmware handback completed but configuration closure failed: {exc}",
+@@ -737,6 +786,8 @@
+                 self._watchdogs.acknowledge(key, self._boot_id)
+             except OSError as exc:
+                 return fail(str(exc))
++            for output_id in self._watchdogs.record_ids(key):
++                self._recovery_errors.pop(output_id, None)
+         return ok()
+ 
+     def set_override(self, control_id: str, percent: float | None) -> dict[str, Any]:
+--- a/fancontrol/daemon/state.py
++++ b/fancontrol/daemon/state.py
+@@ -8,9 +8,9 @@
+ So while an output is held, it is recorded here along with what restoring it
+ needs. The next start reads the file, tries to restore each listed output and removes only verified records.
+ 
+-The file lives under ``/run``, which is exactly the right lifetime: it survives
+-a crash, and a reboot wipes it because a reboot reloads the driver and resets
+-the outputs anyway.
++The default file under ``/run`` survives daemon termination within the boot.
++It does not provide evidence across reboot. Startup must independently verify
++the boot and device registration before replay.
+ """
+ 
+ from __future__ import annotations
+@@ -31,7 +31,7 @@
+ 
+ def lock(path: Path) -> BinaryIO:
+     """Serialize recovery and journal updates by processes using this path."""
+-    path.parent.mkdir(parents=True, exist_ok=True)
++    _ensure_directory(path.parent)
+     stream = path.with_name(f"{path.name}.lock").open("ab")
+     try:
+         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+@@ -64,8 +64,9 @@
+     try:
+         if not held:
+             path.unlink(missing_ok=True)
++            _sync_directory(path.parent)
+             return
+-        path.parent.mkdir(parents=True, exist_ok=True)
++        _ensure_directory(path.parent)
+         with tempfile.NamedTemporaryFile(
+             mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False
+         ) as stream:
+@@ -74,8 +75,26 @@
+             stream.flush()
+             os.fsync(stream.fileno())
+         os.replace(temporary, path)
++        _sync_directory(path.parent)
+     except OSError as exc:
+         raise OSError(f"cannot update ownership journal {path}: {exc}") from exc
+     finally:
+         if temporary is not None:
+             temporary.unlink(missing_ok=True)
++
++
++def _sync_directory(path: Path) -> None:
++    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
++    try:
++        os.fsync(fd)
++    finally:
++        os.close(fd)
++
++
++def _ensure_directory(path: Path) -> None:
++    if not path.is_dir():
++        _ensure_directory(path.parent)
++        path.mkdir(exist_ok=True)
++    # Also verify the directory entry on retry after a failed parent sync.
++    if path.parent != path:
++        _sync_directory(path.parent)
+--- a/fancontrol/daemon/watchdog.py
++++ b/fancontrol/daemon/watchdog.py
+@@ -52,14 +52,16 @@
+     decision: str = "idle"
+     renewal_uncertain: bool = False
+     rpm_feedback: dict[str, dict] = field(default_factory=dict)
++    fault_persistence: str = ""
+ 
+ 
+ class Watchdogs:
+-    def __init__(self, journal, save, save_fault_backup, *, clock=time.monotonic,
++    def __init__(self, journal, save, save_fault_backup, save_interlock_fault, *, clock=time.monotonic,
+                  boot_clock: Callable[[], float] | None = None):
+         self.journal = journal
+         self.save = save
+         self.save_fault_backup = save_fault_backup
++        self.save_interlock_fault = save_interlock_fault
+         self.clock = clock
+         self.boot_clock = boot_clock or (lambda: time.clock_gettime(time.CLOCK_BOOTTIME))
+         self.devices: dict[str, Lease] = {}
+@@ -83,7 +85,7 @@
+             lease.outputs.sort(key=lambda output: output.id)
+         for key in self.devices.keys() & self.journal().keys():
+             marker = self.journal()[key]
+-            if recover_zero and self._zero_marker(marker) and "fault" not in marker:
++            if recover_zero and self.is_zero_marker(marker) and "fault" not in marker:
+                 lease = self.devices[key]
+                 try:
+                     if (marker.get("identity") != lease.interface.identity
+@@ -99,7 +101,7 @@
+             self.fault(key, "unresolved watchdog session from an earlier daemon or scan")
+ 
+     @staticmethod
+-    def _zero_marker(marker) -> bool:
++    def is_zero_marker(marker) -> bool:
+         return isinstance(marker, dict) and type(marker.get("seconds")) is int and marker["seconds"] == 0
+ 
+     def fault(self, key: str, reason: str, *, persist_zero=False) -> None:
+@@ -111,15 +113,23 @@
+                 output.invalidate_command_cache()
+             log.error("%s: %s; protected outputs require explicit recovery", key, reason)
+         marker = self.journal().get(key)
+-        if persist_zero and self._zero_marker(marker) and "fault" not in marker:
++        if persist_zero and self.is_zero_marker(marker) and "fault" not in marker:
+             try:
+                 self.save({**self.journal(), key: {**marker, "fault": lease.fault}})
++                lease.fault_persistence = "journal"
+             except OSError:
+                 log.exception("%s: could not persist zero-lease ownership fault", key)
+                 try:
+                     self.save_fault_backup(key, marker, lease.fault)
++                    lease.fault_persistence = "backup"
+                 except OSError:
+                     log.exception("%s: could not persist backup zero-lease ownership fault", key)
++                    try:
++                        self.save_interlock_fault(key, marker, lease.fault)
++                        lease.fault_persistence = "configuration-interlock"
++                    except OSError:
++                        lease.fault_persistence = "unavailable"
++                        log.exception("%s: no durable zero-lease ownership fault could be established", key)
+ 
+     @staticmethod
+     def key(output) -> str | None:
+@@ -356,7 +366,7 @@
+         lease = self.devices.get(key)
+         return (lease is not None and not lease.fault and not lease.duration
+                 and any(channel is output for channel in lease.outputs)
+-                and self._zero_marker(self.journal().get(key)))
++                and self.is_zero_marker(self.journal().get(key)))
+ 
+     def _has_output_records(self, key: str, lease: Lease) -> bool:
+         return (any(o.id in self.journal() for o in lease.outputs)
+@@ -365,7 +375,7 @@
+ 
+     def finish_zero_recovery(self) -> None:
+         ready = [key for key, lease in self.devices.items()
+-                 if self._zero_marker(self.journal().get(key)) and not lease.fault
++                 if self.is_zero_marker(self.journal().get(key)) and not lease.fault
+                  and not self._has_output_records(key, lease)]
+         self.idle(ready)
+ 
+@@ -433,6 +443,7 @@
+         lease.decision = "idle"
+         lease.duration = 0
+         lease.renewal_uncertain = False
++        lease.fault_persistence = ""
+         lease.rpm_feedback.clear()
+ 
+     def status(self) -> dict:
+@@ -454,6 +465,7 @@
+                            "fault": lease.fault, "degraded": timing_warning or lease.degraded,
+                            "decision": "timing unverified" if timing_warning else lease.decision,
+                            "renewal_uncertain": lease.renewal_uncertain,
++                           "fault_persistence": lease.fault_persistence,
+                            "rpm_feedback": {output_id: _rpm_feedback_at(feedback, self.clock())
+                                             for output_id, feedback in lease.rpm_feedback.items()},
+                            "external_or_unknown": bool(configured and not owned),
+--- a/tests/test_service.py
++++ b/tests/test_service.py
+@@ -1199,3 +1199,90 @@
+     assert not service.get_config()["settings"]["control_enabled"]
+     assert service.save_config()["persisted"]
+     assert not config_module.load(service.config_path).settings.control_enabled
++
++
++def test_journal_syncs_parent_after_publication_and_removal(tmp_path, monkeypatch):
++    import stat
++
++    from fancontrol.daemon import state
++
++    path = tmp_path / "new" / "nested" / "journal.json"
++    calls = []
++    fsync = state.os.fsync
++    replace = state.os.replace
++    unlink = type(path).unlink
++
++    def record_sync(fd):
++        calls.append("directory-sync" if stat.S_ISDIR(state.os.fstat(fd).st_mode) else "file-sync")
++        fsync(fd)
++
++    def record_replace(source, destination):
++        calls.append("publish")
++        replace(source, destination)
++
++    def record_unlink(target, *args, **kwargs):
++        if target == path:
++            calls.append("remove")
++        return unlink(target, *args, **kwargs)
++
++    monkeypatch.setattr(state.os, "fsync", record_sync)
++    monkeypatch.setattr(state.os, "replace", record_replace)
++    monkeypatch.setattr(type(path), "unlink", record_unlink)
++    state.save({"first": {}}, path)
++    assert calls[-3:] == ["file-sync", "publish", "directory-sync"]
++    assert calls.count("directory-sync") >= 3
++    calls.clear()
++    state.save({"second": {}}, path)
++    assert calls[-3:] == ["file-sync", "publish", "directory-sync"]
++    calls.clear()
++    state.save({}, path)
++    assert calls == ["remove", "directory-sync"]
++    assert not path.exists()
++
++
++def test_journal_directory_sync_failure_blocks_acquisition(service, monkeypatch):
++    from fancontrol.daemon import state
++
++    (output,) = _enable_outputs(service)
++    original_sync = state._sync_directory
++    journal = service._state_path
++
++    def fail_publication(path):
++        if path == journal.parent and journal.exists():
++            raise OSError("injected directory sync failure")
++        original_sync(path)
++
++    with monkeypatch.context() as patch:
++        patch.setattr(state, "_sync_directory", fail_publication)
++        status = service.tick()
++        assert "injected directory sync failure" in next(iter(status["controls"].values()))["error"]
++        assert journal.exists()  # Publication was visible, but not acknowledged as durable.
++        assert not output.acquired
++        assert output.enable_path.read_text().strip() == "2"
++    service.tick()
++    assert output.acquired
++    assert service.shutdown()["ok"]
++
++
++def test_journal_removal_sync_failure_reports_incomplete_restoration(service, monkeypatch):
++    from fancontrol.daemon import state
++
++    (output,) = _enable_outputs(service)
++    service.tick()
++    journal = service._state_path
++    original_sync = state._sync_directory
++
++    def fail_removal(path):
++        if path == journal.parent and not journal.exists():
++            raise OSError("injected removal directory sync failure")
++        original_sync(path)
++
++    with monkeypatch.context() as patch:
++        patch.setattr(state, "_sync_directory", fail_removal)
++        result = service.shutdown()
++        assert not result["ok"]
++        assert "removal directory sync failure" in result["outputs"][output.id]
++        assert output.enable_path.read_text().strip() == "2"
++        assert output.restore_pending and output.id in service._held
++    assert service.shutdown()["ok"]
++    assert not journal.exists()
+--- a/tests/test_watchdog.py
++++ b/tests/test_watchdog.py
+@@ -1198,3 +1198,76 @@
+     assert "tachometer feedback stale" in (status["fault"] or status["degraded"])
+     assert service._watchdogs.devices[key].deadline == 12
+     assert first.id in json.loads(journal.read_text())
++
++
++@pytest.mark.parametrize("interlock_available", [True, False])
++def test_zero_lease_fault_requires_verified_operator_reconciliation(
++    machine, monkeypatch, interlock_available,
++):
++    from fancontrol.core import config as config_module
++    from fancontrol.daemon import state
++
++    fake, start, journal = machine
++    previous = start()
++    first, second = enable(previous)
++    previous.config.settings.watchdog_seconds = 0
++    previous.tick()
++    key = previous._watchdogs.key(first)
++    ownership = journal.read_bytes()
++
++    def unavailable(*_args, **_kwargs):
++        raise OSError("injected storage failure")
++
++    with monkeypatch.context() as patch:
++        patch.setattr(state, "save", unavailable)
++        if not interlock_available:
++            patch.setattr(config_module, "save_acceptance", unavailable)
++        first.watchdog.path.write_text("60")
++        status = previous.tick()["watchdogs"][key]
++        assert status["fault_persistence"] == (
++            "configuration-interlock" if interlock_available else "unavailable"
++        )
++        assert journal.read_bytes() == ownership
++        previous._journal_lock.close()
++        first.watchdog.path.write_text("0")
++        calls = list(fake.calls)
++        restarted = start()
++        assert restarted.get_status()["watchdogs"][key]["fault"]
++        assert fake.calls == calls
++        assert not restarted.acknowledge_watchdog(key)["ok"]
++        for output in (first, second):
++            output.enable_path.write_text("2")
++        assert not restarted.acknowledge_watchdog(key)["ok"]
++        assert journal.read_bytes() == ownership
++
++    assert restarted.acknowledge_watchdog(key)["ok"]
++    assert not journal.exists()
++    assert not restarted.get_status()["ownership_errors"]
++    assert restarted.save_config()["persisted"]
++    assert restarted.set_control_enabled(True)["persisted"]
++    restarted.config.settings.watchdog_seconds = 0
++    enable(restarted)
++    assert restarted.tick()["watchdogs"][key]["fault"] == ""
++
++
++@pytest.mark.parametrize("damage", ["missing", "invalid"])
++def test_zero_lease_restart_requires_readable_configuration_interlock(machine, damage):
++    fake, start, journal = machine
++    service = start()
++    first, _ = enable(service)
++    service.config.settings.watchdog_seconds = 0
++    service.tick()
++    key = service._watchdogs.key(first)
++    before = journal.read_bytes()
++    service._journal_lock.close()
++    if damage == "missing":
++        service._acceptance_path.unlink()
++    else:
++        service._acceptance_path.write_text("invalid")
++
++    writes = list(fake.calls)
++    restarted = start()
++    assert restarted.get_status()["watchdogs"][key]["fault"]
++    assert restarted.get_status()["configuration"]["reconciliation_required"]
++    assert fake.calls == writes
++    assert journal.read_bytes() == before

@@ -1,0 +1,52 @@
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 34 items
+
+test_kit.py::KitTests::test_candidate_pre_actuation_enforces_pwm4_starting_range 
+test_kit.py::KitTests::test_candidate_pre_actuation_enforces_pwm4_starting_range PASSED [  2%]
+test_kit.py::KitTests::test_exclusive_access_is_evidence_only PASSED     [  5%]
+test_kit.py::KitTests::test_firmware_preflight_reports_pwm4_envelope_without_blocking 
+test_kit.py::KitTests::test_firmware_preflight_reports_pwm4_envelope_without_blocking PASSED [  8%]
+test_kit.py::KitTests::test_fractional_ceiling_is_inclusive 
+test_kit.py::KitTests::test_fractional_ceiling_is_inclusive PASSED       [ 11%]
+test_kit.py::KitTests::test_full_stdout_pipe_leaves_cli_abort_visible PASSED [ 14%]
+test_kit.py::KitTests::test_gate_blocks_active_or_unknown_production 
+test_kit.py::KitTests::test_gate_blocks_active_or_unknown_production PASSED [ 17%]
+test_kit.py::KitTests::test_gate_blocks_manual_ownership_or_lease PASSED [ 20%]
+test_kit.py::KitTests::test_gate_detects_candidate_and_preserves_records PASSED [ 23%]
+test_kit.py::KitTests::test_gpu_fractional_reading_preserved_in_json_evidence PASSED [ 26%]
+test_kit.py::KitTests::test_gpu_identity_mismatch 
+test_kit.py::KitTests::test_gpu_identity_mismatch PASSED                 [ 29%]
+test_kit.py::KitTests::test_gpu_invalid_value 
+test_kit.py::KitTests::test_gpu_invalid_value PASSED                     [ 32%]
+test_kit.py::KitTests::test_gpu_missing 
+test_kit.py::KitTests::test_gpu_missing PASSED                           [ 35%]
+test_kit.py::KitTests::test_gpu_query_subprocess_deadline PASSED         [ 38%]
+test_kit.py::KitTests::test_gpu_stale_after_sampling_delay PASSED        [ 41%]
+test_kit.py::KitTests::test_gpu_success_and_bounded_query PASSED         [ 44%]
+test_kit.py::KitTests::test_gpu_timeout PASSED                           [ 47%]
+test_kit.py::KitTests::test_inventory_profile_free_read_only PASSED      [ 50%]
+test_kit.py::KitTests::test_namespace_rejects_existing_reconciliation_evidence 
+test_kit.py::KitTests::test_namespace_rejects_existing_reconciliation_evidence PASSED [ 52%]
+test_kit.py::KitTests::test_nonrepresentable_range PASSED                [ 55%]
+test_kit.py::KitTests::test_quantization_matches_pinned_candidate_at_both_edges PASSED [ 58%]
+test_kit.py::KitTests::test_signed_limits_are_checked_without_physical_access PASSED [ 61%]
+test_kit.py::DeadlineTests::test_first_sample_has_strict_operational_deadline PASSED [ 64%]
+test_kit.py::DeadlineTests::test_heartbeat_cannot_be_extended_by_processing_delay PASSED [ 67%]
+test_kit.py::DeadlineTests::test_late_startup_is_rejected PASSED         [ 70%]
+test_kit.py::DeadlineTests::test_scheduling_delay_cannot_rescue_buffered_sample PASSED [ 73%]
+test_kit.py::DeadlineTests::test_stale_readiness_cannot_start_a_new_window PASSED [ 76%]
+test_kit.py::DeadlineTests::test_startup_may_exceed_operational_gap PASSED [ 79%]
+test_kit.py::SupervisorTests::test_blocked_evidence_cannot_prevent_abort PASSED [ 82%]
+test_kit.py::SupervisorTests::test_blocked_monitor_with_partial_output PASSED [ 85%]
+test_kit.py::SupervisorTests::test_blocked_startup PASSED                [ 88%]
+test_kit.py::SupervisorTests::test_finite_healthy_monitor PASSED         [ 91%]
+test_kit.py::SupervisorTests::test_slow_startup_then_healthy PASSED      [ 94%]
+test_kit.py::SupervisorTests::test_stale_delivery PASSED                 [ 97%]
+test_kit.py::SupervisorTests::test_terminated_monitor PASSED             [100%]
+
+- generated xml file: /home/stuart/Fancontrol-linux/Jupiter-HAT-Kit-v2.0/evidence/kit-tests.xml -
+==================== 34 passed, 36 subtests passed in 7.57s ====================

@@ -7,6 +7,7 @@ import math
 import time
 from dataclasses import dataclass, field
 from typing import Callable
+from uuid import uuid4
 
 from ..hw.hwmon import HwmonPwmOutput, HwmonWatchdog
 
@@ -21,6 +22,24 @@ def _valid_interval(seconds: int, interval: float) -> bool:
             and interval > 0 and 4 * max(0.2, interval) < seconds)
 
 
+def _rpm_feedback_at(feedback: dict, now: float) -> dict:
+    expiry = feedback["valid_until_monotonic"]
+    if feedback["state"] in ("rotating", "zero", "permitted-stop") and now >= expiry:
+        return {**feedback, "state": "stale"}
+    return feedback
+
+
+def _rpm_error(entry: dict, started: float, now: float) -> str:
+    feedback = _rpm_feedback_at(entry["rpm_feedback"], now)
+    state = feedback["state"]
+    if state == "unmonitored":
+        return ""
+    if state in ("rotating", "permitted-stop") and started <= feedback["sampled_at_monotonic"] <= now:
+        return ""
+    reason = "unexpected zero" if state == "zero" else state
+    return f"{entry['output_id']}: tachometer feedback {reason}"
+
+
 @dataclass
 class Lease:
     interface: HwmonWatchdog
@@ -31,18 +50,23 @@ class Lease:
     fault: str = ""
     degraded: str = ""
     decision: str = "idle"
+    renewal_uncertain: bool = False
+    rpm_feedback: dict[str, dict] = field(default_factory=dict)
+    fault_persistence: str = ""
 
 
 class Watchdogs:
-    def __init__(self, journal, save, *, clock=time.monotonic,
+    def __init__(self, journal, save, save_fault_backup, save_interlock_fault, *, clock=time.monotonic,
                  boot_clock: Callable[[], float] | None = None):
         self.journal = journal
         self.save = save
+        self.save_fault_backup = save_fault_backup
+        self.save_interlock_fault = save_interlock_fault
         self.clock = clock
         self.boot_clock = boot_clock or (lambda: time.clock_gettime(time.CLOCK_BOOTTIME))
         self.devices: dict[str, Lease] = {}
 
-    def bind(self, outputs) -> None:
+    def bind(self, outputs, *, recover_zero=False) -> None:
         self.devices.clear()
         for output in outputs:
             interface = getattr(output, "watchdog", None)
@@ -55,14 +79,32 @@ class Watchdogs:
             lease.outputs.append(output)
             output.clock = self.clock
             output.watchdog_check = lambda key=key: self.check(key)
-            output.watchdog_fault = lambda reason, key=key: self.fault(key, reason)
+            output.watchdog_fault = lambda reason, key=key: self.fault(key, reason, persist_zero=True)
             output.watchdog_owns_fallback = lambda lease=lease: bool(lease.duration or lease.fault)
         for lease in self.devices.values():
             lease.outputs.sort(key=lambda output: output.id)
         for key in self.devices.keys() & self.journal().keys():
+            marker = self.journal()[key]
+            if recover_zero and self.is_zero_marker(marker) and "fault" not in marker:
+                lease = self.devices[key]
+                try:
+                    if (marker.get("identity") != lease.interface.identity
+                            or marker.get("outputs") != [o.id for o in lease.outputs]
+                            or marker.get("registration") != {
+                                o.id: o.watchdog_registration() for o in lease.outputs
+                            }):
+                        raise OSError("original watchdog or channel registration cannot be verified")
+                    self.check(key)
+                except OSError as exc:
+                    self.fault(key, str(exc), persist_zero=True)
+                continue
             self.fault(key, "unresolved watchdog session from an earlier daemon or scan")
 
-    def fault(self, key: str, reason: str) -> None:
+    @staticmethod
+    def is_zero_marker(marker) -> bool:
+        return isinstance(marker, dict) and type(marker.get("seconds")) is int and marker["seconds"] == 0
+
+    def fault(self, key: str, reason: str, *, persist_zero=False) -> None:
         lease = self.devices[key]
         if not lease.fault:
             lease.fault = reason
@@ -70,6 +112,24 @@ class Watchdogs:
             for output in lease.outputs:
                 output.invalidate_command_cache()
             log.error("%s: %s; protected outputs require explicit recovery", key, reason)
+        marker = self.journal().get(key)
+        if persist_zero and self.is_zero_marker(marker) and "fault" not in marker:
+            try:
+                self.save({**self.journal(), key: {**marker, "fault": lease.fault}})
+                lease.fault_persistence = "journal"
+            except OSError:
+                log.exception("%s: could not persist zero-lease ownership fault", key)
+                try:
+                    self.save_fault_backup(key, marker, lease.fault)
+                    lease.fault_persistence = "backup"
+                except OSError:
+                    log.exception("%s: could not persist backup zero-lease ownership fault", key)
+                    try:
+                        self.save_interlock_fault(key, marker, lease.fault)
+                        lease.fault_persistence = "configuration-interlock"
+                    except OSError:
+                        lease.fault_persistence = "unavailable"
+                        log.exception("%s: no durable zero-lease ownership fault could be established", key)
 
     @staticmethod
     def key(output) -> str | None:
@@ -113,6 +173,10 @@ class Watchdogs:
         marker = {"identity": lease.interface.identity, "seconds": seconds,
                   "outputs": [channel.id for channel in lease.outputs],
                   "registration": {o.id: o.watchdog_registration() for o in lease.outputs}}
+        if seconds == 0:
+            marker["session_id"] = uuid4().hex
+        if lease.fault:
+            marker["fault"] = lease.fault
         self.save({**self.journal(), key: marker})
 
     def check(self, key: str) -> None:
@@ -125,15 +189,12 @@ class Watchdogs:
                 if configured != 0:
                     raise OSError("watchdog already armed; exclusive ownership is unknown")
                 return
-            if self.boot_clock() - self.clock() - lease.sleep_offset > 1:
-                raise OSError("suspend/resume observed during watchdog lease")
-            if self.clock() >= lease.deadline - lease.duration / 4:
-                raise OSError("watchdog deadline reached or too close to renew safely")
+            self._check_timing(lease, self.clock(), margin=lease.duration / 4)
             if configured != lease.duration:
                 raise OSError(f"watchdog readback changed to {configured}; ownership uncertain")
         except Exception as exc:
             if lease.duration or key in self.journal() or any(o.acquired for o in lease.outputs):
-                self.fault(key, str(exc))
+                self.fault(key, str(exc) or type(exc).__name__, persist_zero=True)
                 if key not in self.journal():
                     try:
                         self._persist_session(key, lease, 0)
@@ -142,6 +203,12 @@ class Watchdogs:
             if isinstance(exc, OSError):
                 raise
             raise OSError(f"{key}: watchdog state could not be verified: {exc}") from exc
+
+    def _check_timing(self, lease: Lease, now: float, *, margin: float = 0) -> None:
+        if self.boot_clock() - now - lease.sleep_offset > 1:
+            raise OSError("suspend/resume observed during watchdog lease")
+        if now >= lease.deadline - margin:
+            raise OSError("watchdog deadline reached or too close to renew safely")
 
     def acquire(self, output, seconds: int, interval: float) -> None:
         key = self.key(output)
@@ -195,8 +262,50 @@ class Watchdogs:
         return {output.id: output.feedback_observations for lease in self.devices.values()
                 for output in lease.outputs}
 
+    def _verify_renewal_window(self, lease, held, active, started, *, margin=0) -> float:
+        if any(not output.control_health()["healthy"] for output in held):
+            raise OSError("PWM feedback became stale or unhealthy during renewal")
+        now = self.clock()
+        self._check_timing(lease, now, margin=margin)
+        if now - started > lease.duration / 4:
+            raise OSError("renewal exceeded the control iteration timing budget")
+        for entry in active:
+            if error := _rpm_error(entry, started, now):
+                raise OSError(error)
+        if any(entry["safety"]["state"] not in ("critical", "failsafe")
+               and entry["temperature_valid_until_monotonic"] is not None
+               and now >= entry["temperature_valid_until_monotonic"] for entry in active):
+            raise OSError("temperature feedback became stale during renewal")
+        return now
+
+    def _renew(self, lease, held, active, started) -> None:
+        submitted_at = None
+
+        def before_write(submitting: bool):
+            nonlocal submitted_at
+            now = self._verify_renewal_window(lease, held, active, started, margin=lease.duration / 4)
+            if submitting:
+                submitted_at = now
+
+        try:
+            lease.interface.write(lease.duration, expected=lease.duration, before_write=before_write)
+            if submitted_at is None:
+                raise OSError("renewal submission was not verified")
+            self._verify_renewal_window(lease, held, active, started)
+            if lease.interface.read() != lease.duration:
+                raise OSError("renewal timeout readback changed")
+            self._verify_renewal_window(lease, held, active, started)
+        except Exception as exc:
+            if submitted_at is not None:
+                lease.renewal_uncertain = True
+                raise OSError(f"watchdog renewal outcome uncertain: {exc}") from exc
+            raise
+
+        lease.deadline = submitted_at + lease.duration
+        lease.decision = "renewed"
+
     def finish_tick(
-        self, controls, started: float, interval: float, required_tachs: set[str],
+        self, controls, started: float, interval: float,
         prior_observations: dict[str, int],
     ) -> None:
         self.preflight()
@@ -214,6 +323,7 @@ class Watchdogs:
                 device_ids = {output.id for output in lease.outputs}
                 entries = [e for e in controls.values() if e["output_id"] in device_ids]
                 active = [e for e in entries if e["output_id"] in held_ids]
+                lease.rpm_feedback = {e["output_id"]: e["rpm_feedback"] for e in active}
                 latched = next((e["safety_fault"] for e in active if e.get("safety_fault")), "")
                 if latched:
                     raise OSError(f"emergency control failed: {latched}")
@@ -226,6 +336,8 @@ class Watchdogs:
                         feedback_errors.append(f"{output.id}: no PWM observation in this control iteration")
                     elif not health["healthy"]:
                         feedback_errors.append(f"{output.id}: {health['reason'] or 'PWM feedback not verified'}")
+                now = self.clock()
+                feedback_errors.extend(error for e in active if (error := _rpm_error(e, started, now)))
                 if (len(active) != len(held)
                         or any(e["error"] and not e.get("command_accepted") for e in entries)
                         or feedback_errors
@@ -233,7 +345,6 @@ class Watchdogs:
                         or self.clock() - started > lease.duration / 4
                         or any(not e.get("command_accepted") or e["stalled"]
                                or not e["health"].get("healthy", False)
-                               or (e["id"] in required_tachs and e["rpm"] is None)
                                or (e["safety"]["state"] in ("critical", "failsafe")
                                    and not e["safety"]["accepted"])
                                or (e["safety"]["state"] not in ("critical", "failsafe")
@@ -247,25 +358,37 @@ class Watchdogs:
                 lease.degraded = ""
                 lease.decision = "not due"
                 if self.clock() >= lease.deadline - lease.duration / 2:
-                    start = self.clock()
-                    lease.interface.write(lease.duration, expected=lease.duration)
-                    if self.clock() >= lease.deadline:
-                        raise OSError("renewal returned after the previous deadline")
-                    lease.deadline = start + lease.duration
-                    self.check(key)
-                    lease.decision = "renewed"
+                    self._renew(lease, held, active, started)
             except Exception as exc:
                 self.fault(key, f"lease health or renewal failure: {exc}")
 
-    def idle(self) -> dict[str, str]:
+    def can_replay_zero(self, output, key: str) -> bool:
+        lease = self.devices.get(key)
+        return (lease is not None and not lease.fault and not lease.duration
+                and any(channel is output for channel in lease.outputs)
+                and self.is_zero_marker(self.journal().get(key)))
+
+    def _has_output_records(self, key: str, lease: Lease) -> bool:
+        return (any(o.id in self.journal() for o in lease.outputs)
+                or any(isinstance(record, dict) and record.get("watchdog") == key
+                       for record in self.journal().values()))
+
+    def finish_zero_recovery(self) -> None:
+        ready = [key for key, lease in self.devices.items()
+                 if self.is_zero_marker(self.journal().get(key)) and not lease.fault
+                 and not self._has_output_records(key, lease)]
+        self.idle(ready)
+
+    def idle(self, keys=None) -> dict[str, str]:
         errors = {}
-        for key, lease in self.devices.items():
+        for key in self.devices if keys is None else keys:
+            lease = self.devices[key]
             if lease.fault:
                 errors[key] = lease.fault
             elif key in self.journal() and not any(o.acquired for o in lease.outputs):
                 try:
                     self.check(key)
-                    if any(o.id in self.journal() for o in lease.outputs):
+                    if self._has_output_records(key, lease):
                         raise OSError("device handback is unverified")
                     if lease.duration:
                         if any(not o.in_firmware_mode() for o in lease.outputs):
@@ -276,6 +399,7 @@ class Watchdogs:
                     remaining = {k: v for k, v in self.journal().items() if k != key}
                     self.save(remaining)
                     lease.duration = 0
+                    lease.rpm_feedback.clear()
                     lease.decision = "idle"
                 except Exception as exc:
                     self.fault(key, str(exc) or type(exc).__name__)
@@ -318,6 +442,9 @@ class Watchdogs:
         lease.fault = lease.degraded = ""
         lease.decision = "idle"
         lease.duration = 0
+        lease.renewal_uncertain = False
+        lease.fault_persistence = ""
+        lease.rpm_feedback.clear()
 
     def status(self) -> dict:
         status = {}
@@ -327,9 +454,20 @@ class Watchdogs:
             except OSError:
                 configured = None
             owned = bool(lease.duration and not lease.fault and configured == lease.duration)
+            timing_warning = ""
+            if owned:
+                try:
+                    self._check_timing(lease, self.clock(), margin=lease.duration / 4)
+                except OSError as exc:
+                    owned = False
+                    timing_warning = str(exc)
             status[key] = {"configured_seconds": configured, "owned": owned,
-                           "fault": lease.fault, "degraded": lease.degraded,
-                           "decision": lease.decision,
+                           "fault": lease.fault, "degraded": timing_warning or lease.degraded,
+                           "decision": "timing unverified" if timing_warning else lease.decision,
+                           "renewal_uncertain": lease.renewal_uncertain,
+                           "fault_persistence": lease.fault_persistence,
+                           "rpm_feedback": {output_id: _rpm_feedback_at(feedback, self.clock())
+                                            for output_id, feedback in lease.rpm_feedback.items()},
                            "external_or_unknown": bool(configured and not owned),
                            "outputs": [o.id for o in lease.outputs]}
         for key in self.journal():

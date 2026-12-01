@@ -8,9 +8,9 @@ daemon has no reason to think that output is anything to do with it.
 So while an output is held, it is recorded here along with what restoring it
 needs. The next start reads the file, tries to restore each listed output and removes only verified records.
 
-The file lives under ``/run``, which is exactly the right lifetime: it survives
-a crash, and a reboot wipes it because a reboot reloads the driver and resets
-the outputs anyway.
+The default file under ``/run`` survives daemon termination within the boot.
+It does not provide evidence across reboot. Startup must independently verify
+the boot and device registration before replay.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ def state_path(default: Path = DEFAULT_PATH) -> Path:
 
 def lock(path: Path) -> BinaryIO:
     """Serialize recovery and journal updates by processes using this path."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_directory(path.parent)
     stream = path.with_name(f"{path.name}.lock").open("ab")
     try:
         fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -64,8 +64,9 @@ def save(held: dict[str, Any], path: Path) -> None:
     try:
         if not held:
             path.unlink(missing_ok=True)
+            _sync_directory(path.parent)
             return
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _ensure_directory(path.parent)
         with tempfile.NamedTemporaryFile(
             mode="w", dir=path.parent, prefix=f".{path.name}.", delete=False
         ) as stream:
@@ -74,8 +75,26 @@ def save(held: dict[str, Any], path: Path) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        _sync_directory(path.parent)
     except OSError as exc:
         raise OSError(f"cannot update ownership journal {path}: {exc}") from exc
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def _sync_directory(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _ensure_directory(path: Path) -> None:
+    if not path.is_dir():
+        _ensure_directory(path.parent)
+        path.mkdir(exist_ok=True)
+    # Also verify the directory entry on retry after a failed parent sync.
+    if path.parent != path:
+        _sync_directory(path.parent)

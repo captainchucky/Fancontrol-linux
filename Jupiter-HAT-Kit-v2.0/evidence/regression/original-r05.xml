@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.152" timestamp="2026-11-29T23:58:38.586550+00:00" hostname="Jupiter"><testcase classname="Jupiter-HAT-Kit-v2.0.test_fault_probes" name="test_late_renewal_does_not_submit_after_old_deadline" time="0.007" /></testsuite></testsuites>

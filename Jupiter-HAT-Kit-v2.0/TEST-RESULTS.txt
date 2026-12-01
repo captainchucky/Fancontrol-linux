@@ -1,0 +1,18 @@
+Jupiter HAT kit v2.0 simulated verification
+Candidate: b0279901e7bbe1639a1d187288dfc160ed237578
+Tree: d09d941d4574383d874309bc7102b55641aafd2b
+
+Reviewed FINAL-C full suite                           705 passed
+Fresh full suite on pinned commit                     705 passed
+Targeted lifecycle/watchdog/safety suite               281 passed
+Original INT-R01 to INT-R07 probes                       8 passed
+INT-R08 inherited-state selection                       75 passed
+Original FINAL-A probes                                  2 passed
+Original FINAL-B dual-write probe                        1 passed
+Original NVIDIA and device-lost probes                   2 passed
+FINAL-B complete-loss residual                           1 documented failure
+Kit tests via unittest and pytest                       34 passed each (36 pytest subtests)
+Private D-Bus fake-only tarball rehearsal             PASS
+
+See evidence/ for full logs, JUnit XML, residual traceback and
+simulated evidence. No physical acceptance or production change.

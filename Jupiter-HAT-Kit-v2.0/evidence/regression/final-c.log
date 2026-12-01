@@ -1,0 +1,13 @@
++ /tmp/fancontrol-wp1-venv/bin/python -m pytest -vv -ra --tb=long --junitxml=/home/stuart/Fancontrol-linux/Jupiter-HAT-Kit-v2.0/evidence/regression/final-c.xml /home/stuart/Fancontrol-linux/Jupiter-HAT-Kit-v2.0/probes/test_residual_assurance.py -k 'test_nvidia_ordinary_restore or test_nvidia_restore_retains'
+============================= test session starts ==============================
+platform linux -- Python 3.15.2, pytest-9.2.0, pluggy-1.7.0 -- /tmp/fancontrol-wp1-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/stuart/Fancontrol-linux
+configfile: pyproject.toml
+collecting ... collected 7 items / 5 deselected / 2 selected
+
+../../../home/stuart/Fancontrol-linux/Jupiter-HAT-Kit-v2.0/probes/test_residual_assurance.py::test_nvidia_ordinary_restore_refuses_changed_uuid PASSED [ 50%]
+../../../home/stuart/Fancontrol-linux/Jupiter-HAT-Kit-v2.0/probes/test_residual_assurance.py::test_nvidia_restore_retains_ownership_when_driver_reports_device_lost PASSED [100%]
+
+- generated xml file: /home/stuart/Fancontrol-linux/Jupiter-HAT-Kit-v2.0/evidence/regression/final-c.xml -
+======================= 2 passed, 5 deselected in 0.14s ========================

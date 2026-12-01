@@ -1,0 +1,285 @@
+{
+  "event": "inventory",
+  "actuator_authorized": false,
+  "monotonic": 12676.011034823,
+  "identity": {
+    "board_vendor": {
+      "path": "class/dmi/id/board_vendor",
+      "available": false,
+      "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/dmi/id/board_vendor'"
+    },
+    "board_name": {
+      "path": "class/dmi/id/board_name",
+      "available": true,
+      "value": "MAG X870E TOMAHAWK WIFI fake"
+    },
+    "bios_version": {
+      "path": "class/dmi/id/bios_version",
+      "available": false,
+      "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/dmi/id/bios_version'"
+    }
+  },
+  "nct6687_module_version": {
+    "path": "module/nct6687/version",
+    "available": false,
+    "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/module'"
+  },
+  "msi_fan_brute_force": {
+    "path": "module/nct6687/parameters/msi_fan_brute_force",
+    "available": false,
+    "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/module'"
+  },
+  "production_service": {
+    "LoadState": "loaded",
+    "ActiveState": "inactive",
+    "SubState": "dead",
+    "MainPID": "0"
+  },
+  "devices": [
+    {
+      "registration": {
+        "path": "class/hwmon/hwmon0",
+        "available": true,
+        "value": "/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon0"
+      },
+      "device": {
+        "path": "class/hwmon/hwmon0/device",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon0/device'"
+      },
+      "driver": {
+        "path": "class/hwmon/hwmon0/device/driver",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon0/device'"
+      },
+      "module": {
+        "path": "class/hwmon/hwmon0/device/driver/module",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon0/device'"
+      },
+      "uevent": {
+        "path": "class/hwmon/hwmon0/device/uevent",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon0/device'"
+      },
+      "attributes": {
+        "fan1_input": {
+          "path": "class/hwmon/hwmon0/fan1_input",
+          "available": true,
+          "value": "1200"
+        },
+        "fan2_input": {
+          "path": "class/hwmon/hwmon0/fan2_input",
+          "available": true,
+          "value": "1200"
+        },
+        "fan3_input": {
+          "path": "class/hwmon/hwmon0/fan3_input",
+          "available": true,
+          "value": "1200"
+        },
+        "fan4_input": {
+          "path": "class/hwmon/hwmon0/fan4_input",
+          "available": true,
+          "value": "1200"
+        },
+        "fan5_input": {
+          "path": "class/hwmon/hwmon0/fan5_input",
+          "available": true,
+          "value": "1200"
+        },
+        "fan6_input": {
+          "path": "class/hwmon/hwmon0/fan6_input",
+          "available": true,
+          "value": "0"
+        },
+        "fan7_input": {
+          "path": "class/hwmon/hwmon0/fan7_input",
+          "available": true,
+          "value": "0"
+        },
+        "fan8_input": {
+          "path": "class/hwmon/hwmon0/fan8_input",
+          "available": true,
+          "value": "1200"
+        },
+        "fan_control_watchdog": {
+          "path": "class/hwmon/hwmon0/fan_control_watchdog",
+          "available": true,
+          "value": "0"
+        },
+        "name": {
+          "path": "class/hwmon/hwmon0/name",
+          "available": true,
+          "value": "nct6687"
+        },
+        "pwm1": {
+          "path": "class/hwmon/hwmon0/pwm1",
+          "available": true,
+          "value": "128"
+        },
+        "pwm1_enable": {
+          "path": "class/hwmon/hwmon0/pwm1_enable",
+          "available": true,
+          "value": "2"
+        },
+        "pwm2": {
+          "path": "class/hwmon/hwmon0/pwm2",
+          "available": true,
+          "value": "128"
+        },
+        "pwm2_enable": {
+          "path": "class/hwmon/hwmon0/pwm2_enable",
+          "available": true,
+          "value": "2"
+        },
+        "pwm3": {
+          "path": "class/hwmon/hwmon0/pwm3",
+          "available": true,
+          "value": "128"
+        },
+        "pwm3_enable": {
+          "path": "class/hwmon/hwmon0/pwm3_enable",
+          "available": true,
+          "value": "2"
+        },
+        "pwm4": {
+          "path": "class/hwmon/hwmon0/pwm4",
+          "available": true,
+          "value": "128"
+        },
+        "pwm4_enable": {
+          "path": "class/hwmon/hwmon0/pwm4_enable",
+          "available": true,
+          "value": "2"
+        },
+        "pwm5": {
+          "path": "class/hwmon/hwmon0/pwm5",
+          "available": true,
+          "value": "128"
+        },
+        "pwm5_enable": {
+          "path": "class/hwmon/hwmon0/pwm5_enable",
+          "available": true,
+          "value": "2"
+        },
+        "pwm6": {
+          "path": "class/hwmon/hwmon0/pwm6",
+          "available": true,
+          "value": "128"
+        },
+        "pwm6_enable": {
+          "path": "class/hwmon/hwmon0/pwm6_enable",
+          "available": true,
+          "value": "2"
+        },
+        "pwm7": {
+          "path": "class/hwmon/hwmon0/pwm7",
+          "available": true,
+          "value": "128"
+        },
+        "pwm7_enable": {
+          "path": "class/hwmon/hwmon0/pwm7_enable",
+          "available": true,
+          "value": "2"
+        },
+        "pwm8": {
+          "path": "class/hwmon/hwmon0/pwm8",
+          "available": true,
+          "value": "128"
+        },
+        "pwm8_enable": {
+          "path": "class/hwmon/hwmon0/pwm8_enable",
+          "available": true,
+          "value": "2"
+        },
+        "temp1_input": {
+          "path": "class/hwmon/hwmon0/temp1_input",
+          "available": true,
+          "value": "36000"
+        }
+      }
+    },
+    {
+      "registration": {
+        "path": "class/hwmon/hwmon1",
+        "available": true,
+        "value": "/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon1"
+      },
+      "device": {
+        "path": "class/hwmon/hwmon1/device",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon1/device'"
+      },
+      "driver": {
+        "path": "class/hwmon/hwmon1/device/driver",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon1/device'"
+      },
+      "module": {
+        "path": "class/hwmon/hwmon1/device/driver/module",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon1/device'"
+      },
+      "uevent": {
+        "path": "class/hwmon/hwmon1/device/uevent",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon1/device'"
+      },
+      "attributes": {
+        "name": {
+          "path": "class/hwmon/hwmon1/name",
+          "available": true,
+          "value": "k10temp"
+        },
+        "temp1_input": {
+          "path": "class/hwmon/hwmon1/temp1_input",
+          "available": true,
+          "value": "42000"
+        }
+      }
+    },
+    {
+      "registration": {
+        "path": "class/hwmon/hwmon2",
+        "available": true,
+        "value": "/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon2"
+      },
+      "device": {
+        "path": "class/hwmon/hwmon2/device",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon2/device'"
+      },
+      "driver": {
+        "path": "class/hwmon/hwmon2/device/driver",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon2/device'"
+      },
+      "module": {
+        "path": "class/hwmon/hwmon2/device/driver/module",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon2/device'"
+      },
+      "uevent": {
+        "path": "class/hwmon/hwmon2/device/uevent",
+        "available": false,
+        "error": "[Errno 2] No such file or directory: '/tmp/jupiter-hat-fake-43rklpm6/sys/class/hwmon/hwmon2/device'"
+      },
+      "attributes": {
+        "name": {
+          "path": "class/hwmon/hwmon2/name",
+          "available": true,
+          "value": "fake_gpu_thermal"
+        },
+        "temp1_input": {
+          "path": "class/hwmon/hwmon2/temp1_input",
+          "available": true,
+          "value": "41000"
+        }
+      }
+    }
+  ],
+  "issues": [],
+  "mapping_confirmed": false,
+  "limits_approved": false
+}

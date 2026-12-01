@@ -13,11 +13,32 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 
-def main(workdir: str) -> int:
-    root = Path(workdir)
+def main(workdir: str, watchdog_capable: bool = False) -> int:
+    with ExitStack() as resources:
+        return run_lifecycle(Path(workdir), watchdog_capable, resources)
+
+
+def _start_daemon(log, env, resources):
+    with log.open("w") as handle:
+        daemon = subprocess.Popen(
+            [sys.executable, "-m", "fancontrol.daemon", "--session", "-v"],
+            stdout=handle, stderr=subprocess.STDOUT, env=env,
+        )
+    resources.callback(_reap_daemon, daemon)
+    return daemon
+
+
+def _reap_daemon(daemon):
+    if daemon.poll() is None:
+        daemon.kill()
+    daemon.wait(timeout=5)
+
+
+def run_lifecycle(root: Path, watchdog_capable: bool, resources: ExitStack) -> int:
     hwmon = root / "hwmon"
     config = root / "config.json"
 
@@ -31,14 +52,15 @@ def main(workdir: str) -> int:
 
     sim = Simulator(hwmon)
     sim.default_layout()
+    if watchdog_capable:
+        sim.chips[0].name = "nct6687"
     sim.build()
+    watchdog_file = hwmon / "hwmon0" / "fan_control_watchdog"
+    if watchdog_capable:
+        watchdog_file.write_text("0")
 
     log = root / "daemon.log"
-    with open(log, "w") as handle:
-        daemon = subprocess.Popen(
-            [sys.executable, "-m", "fancontrol.daemon", "--session", "-v"],
-            stdout=handle, stderr=subprocess.STDOUT, env=env,
-        )
+    daemon = _start_daemon(log, env, resources)
 
     result: dict[str, object] = {"published": False}
     for _ in range(120):
@@ -61,7 +83,7 @@ def main(workdir: str) -> int:
     config.write_text(json.dumps(data))
     subprocess.run(
         [sys.executable, "-m", "fancontrol.cli", "--session", "reload"],
-        env=env, capture_output=True,
+        env=env, capture_output=True, timeout=10,
     )
     time.sleep(2)
 
@@ -80,14 +102,17 @@ def main(workdir: str) -> int:
         result["exit_seconds"] = None
 
     result["enable_after_stop"] = enable_file.read_text().strip()
+    result["shutdown_state_removed"] = not Path(env["FANCONTROL_STATE"]).exists()
     result["log"] = log.read_text(errors="replace")[-2000:]
 
-    result.update(_crash_recovery(root, env, config, enable_file))
+    result.update(_crash_recovery(root, env, config, enable_file, resources))
+    if watchdog_capable:
+        result["watchdog_after_recovery"] = watchdog_file.read_text().strip()
     print(json.dumps(result))
     return 0
 
 
-def _crash_recovery(root, env, config, enable_file) -> dict[str, object]:
+def _crash_recovery(root, env, config, enable_file, resources) -> dict[str, object]:
     """Kill a daemon outright, then check the next one cleans up after it.
 
     A daemon that is killed cannot hand the fan back, so the output stays in
@@ -101,11 +126,7 @@ def _crash_recovery(root, env, config, enable_file) -> dict[str, object]:
     env = dict(env)
     env["FANCONTROL_STATE"] = str(state)
 
-    with open(log, "w") as handle:
-        daemon = subprocess.Popen(
-            [sys.executable, "-m", "fancontrol.daemon", "--session", "-v"],
-            stdout=handle, stderr=subprocess.STDOUT, env=env,
-        )
+    daemon = _start_daemon(log, env, resources)
     for _ in range(120):
         if "published org.fancontrol.Daemon" in log.read_text(errors="replace"):
             break
@@ -114,6 +135,11 @@ def _crash_recovery(root, env, config, enable_file) -> dict[str, object]:
 
     out["crash_enable_while_running"] = enable_file.read_text().strip()
     out["crash_state_file_written"] = state.exists()
+    if state.exists():
+        out["crash_watchdog_markers"] = {
+            key: record["seconds"] for key, record in json.loads(state.read_text()).items()
+            if key.startswith("watchdog:")
+        }
 
     daemon.kill()
     daemon.wait(timeout=5)
@@ -128,11 +154,7 @@ def _crash_recovery(root, env, config, enable_file) -> dict[str, object]:
     config.write_text(json.dumps(data))
 
     log2 = root / "recover.log"
-    with open(log2, "w") as handle:
-        daemon = subprocess.Popen(
-            [sys.executable, "-m", "fancontrol.daemon", "--session", "-v"],
-            stdout=handle, stderr=subprocess.STDOUT, env=env,
-        )
+    daemon = _start_daemon(log2, env, resources)
     for _ in range(120):
         if "published org.fancontrol.Daemon" in log2.read_text(errors="replace"):
             break
@@ -140,6 +162,7 @@ def _crash_recovery(root, env, config, enable_file) -> dict[str, object]:
     time.sleep(1)
 
     out["crash_enable_after_recovery"] = enable_file.read_text().strip()
+    out["crash_state_removed_after_recovery"] = not state.exists()
     out["crash_recovery_log"] = log2.read_text(errors="replace")[-1500:]
 
     daemon.send_signal(signal.SIGTERM)
@@ -151,4 +174,4 @@ def _crash_recovery(root, env, config, enable_file) -> dict[str, object]:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1]))
+    raise SystemExit(main(sys.argv[1], "--watchdog-capable" in sys.argv[2:]))
