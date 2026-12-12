@@ -1,4 +1,0 @@
-usage: prepare_config.py [-h] --sys-root SYS_ROOT --profile PROFILE
-                         --output OUTPUT --idle-duty IDLE_DUTY
-                         [--physical-read-only]
-prepare_config.py: error: temp.gpu_c: unavailable or invalid

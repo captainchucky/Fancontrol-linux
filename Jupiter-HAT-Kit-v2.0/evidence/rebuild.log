@@ -1,8 +1,0 @@
-{
-  "revision": "b0279901e7bbe1639a1d187288dfc160ed237578",
-  "git_tree": "d09d941d4574383d874309bc7102b55641aafd2b",
-  "integration_commit": "c8135a71b77a73a00b5465ca8ce65f1a785920d4",
-  "artifact": "fancontrol-b027990-source.tar.gz",
-  "sha256": "229e64fa8c9be1032e6da02d67b7dabbc6eb1953ebebf9edd2638122cde44c5b",
-  "type": "importable source payload, no RPM or wheel"
-}

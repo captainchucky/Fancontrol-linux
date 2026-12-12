@@ -1,1 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.037" timestamp="2026-11-29T17:33:14.416957+00:00" hostname="Jupiter"><testcase classname="tests.test_watchdog" name="test_zero_lease_fault_save_failure_keeps_restart_latched" time="0.006" /></testsuite></testsuites>

@@ -1,1 +1,0 @@
-Reviewed manifest matched working source and cumulative reconstruction. Pinned commit parent and tree matched. All application tarball hashes and modes matched the payload subset manifest. Independent builder output was byte-identical. v1.0.4 kit checksums remain valid.

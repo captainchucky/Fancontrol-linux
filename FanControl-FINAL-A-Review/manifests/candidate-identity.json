@@ -1,8 +1,0 @@
-{
-  "integration_commit": "c8135a71b77a73a00b5465ca8ce65f1a785920d4",
-  "reviewed_baseline_tree": "67e9de4592fb46a1024759edb962949938328dbb",
-  "final_a_tree": "b1ea3f393a8c49ad8a9a3105af627b5068778c0d",
-  "separate_commit": false,
-  "cumulative_patch_sha256": "97eadf46758a5299972cc6ef97671fbb607f9314308f930bc65b0d60da895ed9",
-  "source_manifest_sha256": "36405fd417c02b81f80957b834184d305303eac1afdb189f7a55177c81617c24"
-}
